@@ -3,6 +3,7 @@ import { ApprovalStep } from "./approval-step.js";
 import { AdjudicateStep } from "./adjudicate-step.js";
 import { BillingStep } from "./billing-step.js";
 import { EscalateStep } from "./escalate-step.js";
+import { ExternalRefundReviewStep } from "./external-refund-review-step.js";
 import { ReturnsStep } from "./returns-step.js";
 import { TriageStep } from "./triage-step.js";
 
@@ -27,6 +28,7 @@ export class SupportFlow extends Flow {
       new ReturnsStep(this).useMemory("support-returns").useModel({ provider: "openai", name: "gpt-5.1", params: { reasoning: { effort: "low" } } }),
       new AdjudicateStep(this),
       new ApprovalStep(this).useMemory("support-approval").useModel({ provider: "openai", name: "gpt-5.1", params: { reasoning: { effort: "low" } } }),
+      new ExternalRefundReviewStep(this).useMemory("support-external-review"),
       new BillingStep(this).useMemory("support-billing"),
       new EscalateStep(this).useMemory("support-billing"),
       new TerminateSessionStep(this).useMemory("support-terminal"),

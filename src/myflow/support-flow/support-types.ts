@@ -9,7 +9,10 @@ export type VerifiedOrder = {
 
 export type ReturnRequest = { orderId: string; lineIds: string[]; reason: ReturnReason; note?: string };
 export type PendingRefund = { request: ReturnRequest; quote: RefundQuote; reasons: string[] };
-export type RefundRecord = { rma: string; orderId: string; lineIds: string[]; netRefund: number; refundTarget: string; authority: "agent" | "customer_confirmed" };
+export type RefundRecord = {
+  rma: string; orderId: string; lineIds: string[]; netRefund: number; refundTarget: string;
+  authority: "agent" | "customer_confirmed" | "external_approved"; approvalId?: string;
+};
 export type BillingDispute = { orderId: string; chargeIds: string[]; description: string; amountInDispute: number };
 export type EscalationTicket = {
   ticketId: string;

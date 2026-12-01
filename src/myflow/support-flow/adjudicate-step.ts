@@ -3,6 +3,10 @@ import { OrderBook } from "./backend/order-book.js";
 import { PolicyEngine } from "./backend/policy-engine.js";
 import type { RefundRecord, ReturnRequest } from "./support-types.js";
 import { ApprovalStep } from "./approval-step.js";
+import {
+  ExternalRefundReviewStep,
+  externalRefundReviewUrl,
+} from "./external-refund-review-step.js";
 import { ReturnsStep } from "./returns-step.js";
 import { TriageStep } from "./triage-step.js";
 
@@ -13,7 +17,9 @@ export class AdjudicateStep extends LogicStep {
    *
    * @param flow - The parent SupportFlow instance.
    */
-  constructor(flow: Flow) { super(flow); }
+  constructor(flow: Flow) {
+    super(flow);
+  }
 
   /**
    * Evaluates business return policies deterministically against the order book,
@@ -25,16 +31,47 @@ export class AdjudicateStep extends LogicStep {
     const request = this.getState<ReturnRequest>("request");
     if (!request) throw new Error("AdjudicateStep requires a return request.");
     const order = OrderBook.find(request.orderId);
-    if (!order) throw new Error(`AdjudicateStep cannot load order '${request.orderId}'.`);
-    const returned = this.flow.getStepState<string[]>(ReturnsStep, "returnedLineIds") ?? [];
-    const adjudication = PolicyEngine.adjudicate(order, request.lineIds, request.reason, returned);
+    if (!order)
+      throw new Error(`AdjudicateStep cannot load order '${request.orderId}'.`);
+    const returned =
+      this.flow.getStepState<string[]>(ReturnsStep, "returnedLineIds") ?? [];
+    const adjudication = PolicyEngine.adjudicate(
+      order,
+      request.lineIds,
+      request.reason,
+      returned,
+    );
     this.saveState({ decision: adjudication.decision, adjudication });
-    if (adjudication.decision === "deny") return go(ReturnsStep).withState({ lastDenial: adjudication.reasons });
-    if (!adjudication.quote) throw new Error("Eligible adjudication requires a refund quote.");
-    if (adjudication.decision === "review") return go(ApprovalStep).withState({ pending: { request, quote: adjudication.quote, reasons: adjudication.reasons } });
-    const refund: RefundRecord = { rma: generateRma(), orderId: order.orderId, lineIds: request.lineIds, netRefund: adjudication.quote.netRefund, refundTarget: adjudication.quote.refundTarget, authority: "agent" };
-    const refunds = this.flow.getStepState<RefundRecord[]>(TriageStep, "refunds") ?? [];
-    this.flow.saveStepState(ReturnsStep, { returnedLineIds: [...returned, ...request.lineIds] });
+    if (adjudication.decision === "deny")
+      return go(ReturnsStep).withState({ lastDenial: adjudication.reasons });
+    if (!adjudication.quote)
+      throw new Error("Eligible adjudication requires a refund quote.");
+    if (adjudication.decision === "review") {
+      const config = this.flow.getFlowEngine().getConfigManager();
+      const reviewStep = externalRefundReviewUrl(config)
+        ? ExternalRefundReviewStep
+        : ApprovalStep;
+      return go(reviewStep).withState({
+        pending: {
+          request,
+          quote: adjudication.quote,
+          reasons: adjudication.reasons,
+        },
+      });
+    }
+    const refund: RefundRecord = {
+      rma: generateRma(),
+      orderId: order.orderId,
+      lineIds: request.lineIds,
+      netRefund: adjudication.quote.netRefund,
+      refundTarget: adjudication.quote.refundTarget,
+      authority: "agent",
+    };
+    const refunds =
+      this.flow.getStepState<RefundRecord[]>(TriageStep, "refunds") ?? [];
+    this.flow.saveStepState(ReturnsStep, {
+      returnedLineIds: [...returned, ...request.lineIds],
+    });
     return go(TriageStep).withState({ refunds: [...refunds, refund] });
   }
 }
@@ -44,4 +81,6 @@ export class AdjudicateStep extends LogicStep {
  *
  * @returns Formatted RMA string (e.g. 'RMA-123456').
  */
-function generateRma(): string { return `RMA-${Math.floor(100000 + Math.random() * 900000)}`; }
+function generateRma(): string {
+  return `RMA-${Math.floor(100000 + Math.random() * 900000)}`;
+}

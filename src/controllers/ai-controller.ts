@@ -4,6 +4,7 @@
 - or modification of this file, via any medium, is strictly prohibited.
  */
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -11,14 +12,17 @@ import {
   HttpCode,
   HttpStatus,
   Inject,
+  NotFoundException,
   Param,
   Post,
   Query,
   Res,
 } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
+import { z } from "zod";
 import { ApiResponse, ApiBody, ApiTags, ApiHeader } from "@nestjs/swagger";
 import {
+  ApprovalInputSchema,
   K,
   FlowEngine,
   HttpContentType,
@@ -26,6 +30,8 @@ import {
   type CheckpointTuple,
   type JsonObject,
 } from "@picoflow/core";
+import { externalRefundReviewUrl } from "../myflow/support-flow/external-refund-review-step.js";
+import { SupportFlow } from "../myflow/support-flow/support-flow.js";
 import {
   ApiDeleteSessionResponseDto,
   ApiRunResponse400Dto,
@@ -35,6 +41,12 @@ import {
   ApiForkCheckpointBodyDto,
   ApiUpdateCheckpointStateBodyDto,
 } from "./api-types.js";
+
+const ReviewerDecision = z.strictObject({
+  flowName: z.literal(SupportFlow.id),
+  sessionId: z.uuid(),
+  approval: ApprovalInputSchema,
+});
 
 @ApiTags("ai")
 @Controller("ai")
@@ -87,6 +99,40 @@ export class AiController {
     return res.send(result);
   }
   //.................................................................
+  @Post("approval")
+  @HttpCode(HttpStatus.OK)
+  async approval(
+    @Body() body: unknown,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ) {
+    if (!externalRefundReviewUrl(this.flowEngine.getConfigManager())) throw new NotFoundException();
+    const parsed = ReviewerDecision.safeParse(body);
+    if (!parsed.success)
+      throw new BadRequestException("A valid approval decision is required.");
+
+    const result = await this.flowEngine.run(parsed.data);
+    if (!result.success) {
+      switch (result.errorCode) {
+        case "APPROVAL_NOT_FOUND":
+          reply.status(HttpStatus.NOT_FOUND);
+          break;
+        case "APPROVAL_INVALID_DECISION":
+          reply.status(HttpStatus.BAD_REQUEST);
+          break;
+        case "APPROVAL_EXPIRED":
+        case "APPROVAL_CONFLICT":
+        case "APPROVAL_INCOMPATIBLE":
+        case "SESSION_FLOW_MISMATCH":
+          reply.status(HttpStatus.CONFLICT);
+          break;
+        default:
+          reply.status(HttpStatus.SERVICE_UNAVAILABLE);
+          break;
+      }
+    }
+    return result;
+  }
+  //.................................................................
   @Get("checkpoints")
   @ApiHeader({
     name: "CHAT_SESSION_ID",
@@ -104,7 +150,10 @@ export class AiController {
     if (!sessionId) {
       return res
         .status(HttpStatus.BAD_REQUEST)
-        .send({ success: false, message: "CHAT_SESSION_ID header is required." });
+        .send({
+          success: false,
+          message: "CHAT_SESSION_ID header is required.",
+        });
     }
     try {
       const parsedLimit = limit ? Number.parseInt(limit, 10) : undefined;
@@ -112,13 +161,16 @@ export class AiController {
       if (source) filter.source = source;
       if (stepId) filter.stepId = stepId;
       const checkpoints: CheckpointTuple[] = [];
-      for await (const tuple of this.flowEngine.getCheckpointHistory(sessionId, {
-        ...(parsedLimit && Number.isInteger(parsedLimit) && parsedLimit > 0
-          ? { limit: parsedLimit }
-          : {}),
-        ...(beforeCheckpointId ? { beforeCheckpointId } : {}),
-        ...(Object.keys(filter).length > 0 ? { filter } : {}),
-      })) {
+      for await (const tuple of this.flowEngine.getCheckpointHistory(
+        sessionId,
+        {
+          ...(parsedLimit && Number.isInteger(parsedLimit) && parsedLimit > 0
+            ? { limit: parsedLimit }
+            : {}),
+          ...(beforeCheckpointId ? { beforeCheckpointId } : {}),
+          ...(Object.keys(filter).length > 0 ? { filter } : {}),
+        },
+      )) {
         checkpoints.push(tuple);
       }
       return res.send({ success: true, session: sessionId, checkpoints });
@@ -144,7 +196,10 @@ export class AiController {
     if (!sessionId) {
       return res
         .status(HttpStatus.BAD_REQUEST)
-        .send({ success: false, message: "CHAT_SESSION_ID header is required." });
+        .send({
+          success: false,
+          message: "CHAT_SESSION_ID header is required.",
+        });
     }
     try {
       const tuple = await this.flowEngine.getCheckpoint(
@@ -182,13 +237,20 @@ export class AiController {
     if (!sessionId) {
       return res
         .status(HttpStatus.BAD_REQUEST)
-        .send({ success: false, message: "CHAT_SESSION_ID header is required." });
+        .send({
+          success: false,
+          message: "CHAT_SESSION_ID header is required.",
+        });
     }
     try {
       const forked = await this.flowEngine.forkFromCheckpoint(
         sessionId,
         checkpointId,
-        { ...(body?.newSession !== undefined ? { newSession: body.newSession } : {}) },
+        {
+          ...(body?.newSession !== undefined
+            ? { newSession: body.newSession }
+            : {}),
+        },
       );
       res.header(K.ChatSessionID, forked.sessionId);
       return res.send({
@@ -220,7 +282,10 @@ export class AiController {
     if (!sessionId) {
       return res
         .status(HttpStatus.BAD_REQUEST)
-        .send({ success: false, message: "CHAT_SESSION_ID header is required." });
+        .send({
+          success: false,
+          message: "CHAT_SESSION_ID header is required.",
+        });
     }
     try {
       const updated = await this.flowEngine.updateSessionState(

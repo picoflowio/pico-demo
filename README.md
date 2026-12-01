@@ -81,6 +81,27 @@ curl -i http://localhost:8000/ai/run \
 The same flow API provides `POST /ai/end` to delete a session. The direct
 LangGraph comparison uses `POST /ai-langgraph/run` and the `SESSION_ID` header.
 
+## External refund approval demo
+
+`SupportFlow` can send refund reviews to a separate worker. Set the review worker URL to opt in. Use SQLite or another persistent session store if the flow must survive application restarts.
+
+```sh
+export PICO_DEMO_APPROVAL_REVIEW_URL='http://127.0.0.1:8011/requests'
+node scripts/mock-refund-review.mjs
+```
+
+Start the demo in another terminal with the same review worker URL. In `SupportFlow`, verify fixture order `NW-100412` and request a return of line `L1` because it is too large. The example sends the fixed refund quote to the worker and returns `status: "approval_pending"`. A later chat message with the same `CHAT_SESSION_ID` shows the waiting message. The worker saves one file per approval under `ignore/refund-reviews`.
+
+Copy the `sessionId` and `approvalId` from that file and submit the supervisor decision.
+
+```sh
+curl -fsS http://localhost:8000/ai/approval \
+  -H 'Content-Type: application/json' \
+  -d '{"flowName":"SupportFlow","sessionId":"SESSION_ID","approval":{"approvalId":"APPROVAL_ID","decision":{"outcome":"approved"}}}'
+```
+
+The demo records the result against the original quote. Decisions can also use `rejected` or `cancelled`. The first chat message or matching callback after the deadline closes an overdue approval. Chat returns `status: "expired"` and a later message can start a fresh session. A late callback returns HTTP 409. A matching callback can retry an unfinished decision before the deadline. The demo approval endpoint and mock worker run without credentials for local development. Production deployments should enforce access controls across the API and use their own review queue.
+
 ## Tests
 
 ```sh

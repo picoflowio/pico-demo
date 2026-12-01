@@ -93,6 +93,9 @@ export class ApiEndResponseDto {
 }
 
 export class ApiRunResponseDto {
+  @ApiProperty({ enum: ['approval_pending', 'expired'], required: false })
+  status?: 'approval_pending' | 'expired';
+
   @ApiProperty({
     description: 'If AI call is good',
     example: true,
