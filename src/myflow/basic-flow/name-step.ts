@@ -5,7 +5,7 @@
  */
 import { Flow, Tool, go, stay } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { DOBStep } from "./dob-step.js";
 import { TerminateSessionStep } from "@picoflow/core";
 import { z } from "zod";
@@ -13,7 +13,7 @@ import { DemoPrompt } from "./prompt/demo-prompt.js";
 import { InContextStep } from "./incontext-step.js";
 import type { JsonObject, JsonValue } from "@picoflow/core";
 
-export class NameStep extends Step {
+export class NameStep extends AgentStep {
   /**
    * Initializes the NameStep with the enclosing flow.
    *

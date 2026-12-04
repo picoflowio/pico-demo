@@ -2,7 +2,7 @@ import {
   FlowPrompt,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   Tool,
   finish,
   go,
@@ -19,7 +19,7 @@ import { PresentationJudgeStep } from './presentation-judge-step.js';
 
 const Instructions = Prompt.file('prompt/present.md');
 
-export class PresentStep extends Step {
+export class PresentStep extends AgentStep {
   constructor(flow: Flow) {
     super(flow);
   }

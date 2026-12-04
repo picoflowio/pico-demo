@@ -5,7 +5,7 @@
  */
 import { Flow, Tool, go } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { TerminateSessionStep } from "@picoflow/core";
 import { z } from "zod";
 import { SearchHotelEntry } from "./backend/pricing-engine.js";
@@ -18,7 +18,7 @@ import { HumanMessageEx } from "@picoflow/core";
 
 const PresentPrompt = Prompt.file("prompt/present.md");
 //........................................................
-export class PresentStep extends Step {
+export class PresentStep extends AgentStep {
   /**
    * Initializes the PresentStep instance.
    *

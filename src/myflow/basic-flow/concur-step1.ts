@@ -4,12 +4,12 @@
 - or modification of this file, via any medium, is strictly prohibited.
  */
 import { Flow, Tool, directResult } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { ConcurStep3 } from "./concur-step3.js";
 import type { ToolResponseType, ToolType } from "@picoflow/core";
 import { z } from "zod";
 
-export class ConcurStep1 extends Step {
+export class ConcurStep1 extends AgentStep {
   /**
    * Initializes the ConcurStep1 instance.
    *

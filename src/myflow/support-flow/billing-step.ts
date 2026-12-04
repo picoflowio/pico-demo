@@ -1,4 +1,4 @@
-import { Flow, Step, Tool, go, stay, type ToolResponseType, type ToolType } from "@picoflow/core";
+import { Flow, AgentStep, Tool, go, stay, type ToolResponseType, type ToolType } from "@picoflow/core";
 import { z } from "zod";
 import { GenReceipt } from "./gen-receipt.js";
 import { OrderBook } from "./backend/order-book.js";
@@ -7,7 +7,7 @@ import type { BillingDispute, VerifiedOrder } from "./support-types.js";
 import { EscalateStep } from "./escalate-step.js";
 import { TriageStep } from "./triage-step.js";
 
-export class BillingStep extends Step {
+export class BillingStep extends AgentStep {
   /**
    * Creates the billing specialist step attached to the current support flow.
    *

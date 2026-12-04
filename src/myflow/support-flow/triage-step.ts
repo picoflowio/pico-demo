@@ -1,4 +1,4 @@
-import { Flow, Step, Tool, go, stay, type ToolResponseType, type ToolType, TerminateSessionStep } from "@picoflow/core";
+import { Flow, AgentStep, Tool, go, stay, type ToolResponseType, type ToolType, TerminateSessionStep } from "@picoflow/core";
 import { z } from "zod";
 import { OrderBook, type Order } from "./backend/order-book.js";
 import { GenReceipt } from "./gen-receipt.js";
@@ -7,7 +7,7 @@ import type { EscalationTicket, RefundRecord, VerifiedOrder } from "./support-ty
 import { ReturnsStep } from "./returns-step.js";
 import { BillingStep } from "./billing-step.js";
 
-export class TriageStep extends Step {
+export class TriageStep extends AgentStep {
   /**
    * Creates the support hub that verifies orders and routes customer requests.
    *

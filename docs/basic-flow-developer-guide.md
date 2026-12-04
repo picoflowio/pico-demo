@@ -61,7 +61,7 @@ export class ProfileFlow extends Flow {
 
 The first step returned by `defineSteps()` selects the initial top-level step.
 Override `initialStep()` when the entry point depends on runtime context. A later
-`go(SomeStep)` can only target a step registered here. Steps without `.useModel(...)` inherit the
+`go(SomeStep)` can only target a step registered here. Agent steps without `.useModel(...)` inherit the
 flow model; steps without `.useMemory(...)` use their class name as an isolated
 memory namespace.
 
@@ -71,7 +71,7 @@ memory namespace.
 | --- | --- | --- |
 | Conversational step | `Step` with `getPrompt`, tools, and `@Tool` handlers | A resumable stage whose model may ask questions and invoke validated operations |
 | Deterministic transition | `LogicStep.runLogic()` | Synchronous or asynchronous application logic that should not call a model |
-| Free-form/structured model response | `Step.onResponse()` and optionally `structOutputSchema()` | A stage that consumes the model's response without a tool call |
+| Free-form/structured model response | `AgentStep.onResponse()` and optionally `structOutputSchema()` | A stage that consumes the model's response without a tool call |
 | Nested child call | `runStep(ChildStep)` | One internal model-backed task whose result returns to its parent |
 | Parallel child calls | `runSteps([...])` | Independent internal tasks that can execute concurrently |
 | Batch self-invocation | `Flow.concurrentSteps(...)` from `spawnSteps()` | Multiple independent sessions configured from a coordinator request |

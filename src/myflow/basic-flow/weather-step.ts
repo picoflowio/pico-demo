@@ -5,7 +5,7 @@
  */
 import { Flow, Tool, Tools, go, stay } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { TerminateSessionStep } from "@picoflow/core";
 import type { ToolCall } from "@langchain/core/messages/tool";
 import { z } from "zod";
@@ -13,7 +13,7 @@ import { DemoPrompt } from "./prompt/demo-prompt.js";
 import { FooLogicStep } from "./foo-logic.js";
 import { getCityTemperatures } from "./city-temperature-service.js";
 
-export class WeatherStep extends Step {
+export class WeatherStep extends AgentStep {
   /**
    * Initializes the WeatherStep with the enclosing flow.
    *

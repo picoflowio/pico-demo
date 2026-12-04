@@ -2,7 +2,7 @@ import {
   Flow,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   TerminateSessionStep,
   Tool,
   go,
@@ -16,7 +16,7 @@ import { HomeInsurancePrompt } from "./prompt/home-insurance-prompt.js";
 
 const Instructions = Prompt.file("prompt/referral.md");
 
-export class ReferralStep extends Step {
+export class ReferralStep extends AgentStep {
   /**
    * Initializes the ReferralStep instance.
    *

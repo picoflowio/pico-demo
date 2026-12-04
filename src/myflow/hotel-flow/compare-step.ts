@@ -5,7 +5,7 @@
  */
 import { direct, Flow, Tool, go } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { TerminateSessionStep } from "@picoflow/core";
 import { z } from "zod";
 import { ExploreStep } from "./explore-step.js";
@@ -20,7 +20,7 @@ const { merge } = lodash;
 //........................................................
 const ComparePrompt = Prompt.file("prompt/compare.md");
 //........................................................
-export class CompareStep extends Step {
+export class CompareStep extends AgentStep {
   /**
    * Initializes the CompareStep instance with the parent Flow reference.
    *

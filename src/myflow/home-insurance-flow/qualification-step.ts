@@ -2,7 +2,7 @@ import {
   Flow,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   TerminateSessionStep,
   Tool,
   go,
@@ -22,7 +22,7 @@ import { ReviewStep } from "./review-step.js";
 
 const Instructions = Prompt.file("prompt/qualification.md");
 
-export class QualificationStep extends Step {
+export class QualificationStep extends AgentStep {
   /**
    * Initializes the QualificationStep instance.
    *

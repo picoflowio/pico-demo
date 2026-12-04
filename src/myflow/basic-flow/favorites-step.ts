@@ -5,7 +5,7 @@
  */
 
 import { Flow } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { NameStep } from "./name-step.js";
 import { Prompt } from "@picoflow/core";
 import { StringUtil } from "@picoflow/core";
@@ -16,7 +16,7 @@ import type { JsonValue, LastResponseType } from "@picoflow/core";
 const PROMPT = Prompt.file("prompt/favorites.md");
 const SCHEMA = Prompt.file("prompt/favorites.json");
 
-export class FavoritesStep extends Step {
+export class FavoritesStep extends AgentStep {
   /**
    * Initializes the FavoritesStep with the parent Flow instance.
    *

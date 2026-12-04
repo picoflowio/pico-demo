@@ -1,4 +1,4 @@
-import { Flow, Step, Tool, go, stay, type ToolResponseType, type ToolType } from "@picoflow/core";
+import { Flow, AgentStep, Tool, go, stay, type ToolResponseType, type ToolType } from "@picoflow/core";
 import { z } from "zod";
 import { GenReceipt } from "./gen-receipt.js";
 import { approvalInstructions, supportRole } from "./prompt/support-prompt.js";
@@ -6,7 +6,7 @@ import type { PendingRefund, RefundRecord } from "./support-types.js";
 import { ReturnsStep } from "./returns-step.js";
 import { TriageStep } from "./triage-step.js";
 
-export class ApprovalStep extends Step {
+export class ApprovalStep extends AgentStep {
   /**
    * Creates a conversational approval step for refunds that need customer confirmation.
    *

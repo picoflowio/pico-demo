@@ -1,6 +1,6 @@
 import {
   Prompt,
-  Step,
+  AgentStep,
   Tool,
   directTo,
   go,
@@ -14,7 +14,7 @@ import { CriteriaHelper } from './criteria-helper.js';
 
 const Instructions = Prompt.file('prompt/amenities.md');
 
-export class AmenityStep extends Step {
+export class AmenityStep extends AgentStep {
   constructor(flow: Flow) {
     super(flow);
   }

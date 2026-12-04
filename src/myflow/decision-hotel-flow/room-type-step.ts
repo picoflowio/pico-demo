@@ -1,10 +1,10 @@
-import { Prompt, Step, Tool, go, type Flow, type ToolResponseType, type ToolType } from '@picoflow/core';
+import { Prompt, AgentStep, Tool, go, type Flow, type ToolResponseType, type ToolType } from '@picoflow/core';
 import { z } from 'zod';
 import { CriteriaHelper } from './criteria-helper.js';
 
 const Instructions = Prompt.file('prompt/room-type.md');
 
-export class RoomTypeStep extends Step {
+export class RoomTypeStep extends AgentStep {
   constructor(flow: Flow) {
     super(flow);
   }

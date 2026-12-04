@@ -1,9 +1,9 @@
-import { Prompt, Step, Tool, go, stay, type Flow, type ToolResponseType, type ToolType } from '@picoflow/core';
+import { Prompt, AgentStep, Tool, go, stay, type Flow, type ToolResponseType, type ToolType } from '@picoflow/core';
 import { z } from 'zod';
 
 const Instructions = Prompt.file('prompt/date-range.md');
 
-export class DateRangeStep extends Step {
+export class DateRangeStep extends AgentStep {
   constructor(flow: Flow) {
     super(flow);
   }

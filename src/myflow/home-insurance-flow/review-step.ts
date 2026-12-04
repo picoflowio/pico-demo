@@ -2,7 +2,7 @@ import {
   Flow,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   TerminateSessionStep,
   Tool,
   go,
@@ -24,7 +24,7 @@ import { RateQuoteStep } from "./rate-quote-step.js";
 const Instructions = Prompt.file("prompt/review.md");
 const CorrectionSectionSchema = z.enum(["qualification", "property", "risk", "coverage"]);
 
-export class ReviewStep extends Step {
+export class ReviewStep extends AgentStep {
   /**
    * Initializes the ReviewStep instance.
    *

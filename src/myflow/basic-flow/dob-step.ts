@@ -6,14 +6,14 @@
 import { TerminateSessionStep, go, stay } from "@picoflow/core";
 import { Flow, Tool } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { NameStep } from "./name-step.js";
 import { z } from "zod";
 import { DemoPrompt } from "./prompt/demo-prompt.js";
 import { Prompt } from "@picoflow/core";
 import { AddressStep } from "./address-step.js";
 
-export class DOBStep extends Step {
+export class DOBStep extends AgentStep {
   /**
    * Initializes the DOBStep with the enclosing flow.
    *

@@ -1,10 +1,8 @@
 # Step authoring contract
 
-`Step` is the main PicoFlow customization boundary. A step can participate in
-session start and restore, activation and deactivation, message crossing,
-prompt construction, tool selection and dispatch, response validation,
-structured output, nested execution, state persistence, memory management,
-model selection, and completion.
+`Step` provides the shared lifecycle, state, memory, and routing contract.
+Extend `AgentStep` for chat-model execution and tools, `LogicStep` for
+application code, or `DecisionStep` for typed provider decisions.
 
 Every step registered by a flow persists inside that flow's one session
 document. A session document contains exactly one flow envelope; it does not
@@ -20,7 +18,8 @@ designing session-document migration. Use this reference when implementing the
 individual steps inside that flow.
 
 This reference covers the author-facing contract implemented by the current
-[`Step` source](../../picoflow/src/picoflow/flow/step.ts). The flow tutorials show
+[`Step`](../../picoflow/src/picoflow/flow/step.ts) and
+[`AgentStep`](../../picoflow/src/picoflow/flow/agent-step.ts) classes. The flow tutorials show
 how those hooks combine in real workflows:
 
 - [BasicFlow](./basic-flow-developer-guide.md) — the broadest lifecycle,
@@ -36,7 +35,7 @@ A conventional conversational step usually overrides only `getPrompt()`,
 `defineTool()`, and one or more `@Tool` handlers:
 
 ```ts
-export class CollectNameStep extends Step {
+export class CollectNameStep extends AgentStep {
   constructor(flow: Flow) {
     super(flow);
   }
@@ -154,12 +153,12 @@ do not assume its `onCrossing()` will synthesize one.
 
 ## Override hooks
 
-These methods are the practical `Step` subclass extension points.
+These are the common workflow hooks and chat-specific `AgentStep` hooks.
 
 | Hook | Called when | Default behavior | Override when |
 | --- | --- | --- | --- |
 | `getPrompt()` | Before every model invocation, including repeats in a tool loop | Returns destination `_prompt` state when one was attached with `.withPrompt(...)`, otherwise `null` | The step needs a system prompt assembled from role text, state, context, or prompt files |
-| `defineTool()` | Flow bootstrap collects tool definitions from every step | Returns `[]` | The flow needs a globally registered model tool with a name, description, and Zod object schema |
+| `defineTool()` | Flow bootstrap collects tool definitions from agents and the flow | Returns `[]` | The flow needs a globally registered model tool with a name, description, and Zod object schema |
 | `useTool()` | Before a model call selects tools for this step | Returns `[]`; decorated handlers are added automatically | The step uses a tool definition declared by another step or by `Flow.defineTool()`, or it retains a legacy undecorated handler |
 | `@Tool` handler | The model calls the decorated tool while this step is active | No default handler | The tool must validate domain input, call application code, save state, and return a transition |
 | `onEnter()` | Initial start through default `onStart`, top-level activation, or nested activation | No operation | Setup is required each time the step becomes active, such as clearing memory or running prerequisite children |
@@ -167,7 +166,7 @@ These methods are the practical `Step` subclass extension points.
 | `onRestore()` | An existing session restores this step as active | No operation | Runtime-only resources or caches must be rebuilt without repeating normal entry work |
 | `onStart()` | A new session initializes the starting step | Calls `onEnter()` and then `onCrossing(null)` | The starting step needs custom bootstrap behavior or a custom initial message |
 | `onCrossing(message, priorStep?)` | New-session start and normal execution crossing from a different top-level step | May create a `HumanMessageEx("Start")` when no incoming message exists; otherwise preserves the message | A stage must transform, replace, forward, or suppress the incoming message when roles change |
-| `run(userMessage?)` | The active top-level step handles a request, or a parent invokes a nested step | Converts a nonempty string to `HumanMessageEx` and starts the shared model runner | Pre-model state must be prepared or the step intentionally owns a custom execution lifecycle |
+| `run(userMessage?)` | The active top-level step handles a request, or a parent invokes a nested step | Converts a nonempty string to `HumanMessageEx` and dispatches to the runner for the step class | Pre-model state must be prepared or the step intentionally owns a custom execution lifecycle |
 | `checkResponse(result)` | After a nonempty model result and before accepting it | Returns `false` | A bad response should be rejected and retried; return `true` to request retry |
 | `onResponse(result)` | The model returns without a tool call | Stringifies objects and otherwise returns the result unchanged | Free-form or structured output must be validated, saved, rewritten, or routed by returning another `Step` class |
 | `structOutputSchema()` | Before the model call | Returns `null` | The provider should use structured output constrained by a schema |
@@ -175,7 +174,7 @@ These methods are the practical `Step` subclass extension points.
 
 ### Hooks for specialized base classes
 
-`LogicStep` overrides `isLogic()` and requires:
+`LogicStep` requires `runLogic()` to return a workflow outcome.
 
 ```ts
 public async runLogic(): Promise<LogicResponseType> {
@@ -388,8 +387,7 @@ paths that cannot return a response builder.
 
 ## Methods that are runtime plumbing
 
-`Step` exposes additional public methods because the framework uses the same
-class internally. Application steps should normally not override or call these
+`Step` and `AgentStep` expose runtime methods that the framework calls internally. Application steps should normally not override or call these
 directly:
 
 - execution-frame mechanics: `pushExecutionFrame` and the static execution
@@ -401,21 +399,13 @@ directly:
 - identity/accessors used by the runner: `getName`, `getMemorySpace`, and model
   parameter target accessors.
 
-`invokeTool(...)` exists on the current class but is not called by the default
-runner; tool dispatch goes through `invokeToolHandler(...)`. Do not build new
-customization around `invokeTool(...)`.
-
-Similarly, override `isLogic()` only by extending `LogicStep`; directly
-claiming that an ordinary `Step` is logic-backed bypasses the clearer
-`runLogic()` contract.
-
 ## Complete step skeleton
 
 This skeleton shows all normal hooks. A real step should implement only the
 ones it needs.
 
 ```ts
-export class CustomStep extends Step {
+export class CustomStep extends AgentStep {
   constructor(flow: Flow) {
     super(flow);
   }

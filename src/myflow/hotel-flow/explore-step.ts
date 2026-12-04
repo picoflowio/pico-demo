@@ -5,7 +5,7 @@
  */
 import { Flow, Tool, go, stay } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { TerminateSessionStep } from "@picoflow/core";
 import { z } from "zod";
 import { HotelPrompt } from "./prompt/hotel-prompt.js";
@@ -31,7 +31,7 @@ const ExplorePrompt = `
 
 const HotelJSON = Prompt.file("prompt/explore.json");
 //........................................................
-export class ExploreStep extends Step {
+export class ExploreStep extends AgentStep {
   /**
    * Initializes the ExploreStep instance with the parent Flow reference.
    *

@@ -8,10 +8,10 @@ import {
   JsonValue,
   LastResponseType,
 } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { HumanMessageEx, MessageTypes } from "@picoflow/core";
 
-export class PresidentStep extends Step {
+export class PresidentStep extends AgentStep {
   /**
    * Initializes the PresidentStep with the enclosing flow.
    *

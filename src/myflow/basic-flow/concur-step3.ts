@@ -8,10 +8,10 @@ import {
   JsonValue,
   LastResponseType,
 } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { ConcurStep1 } from "./concur-step1.js";
 
-export class ConcurStep3 extends Step {
+export class ConcurStep3 extends AgentStep {
   /**
    * Initializes the ConcurStep3 instance.
    *

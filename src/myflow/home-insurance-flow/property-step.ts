@@ -2,7 +2,7 @@ import {
   Flow,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   TerminateSessionStep,
   Tool,
   go,
@@ -20,7 +20,7 @@ import { ReviewStep } from "./review-step.js";
 
 const Instructions = Prompt.file("prompt/property.md");
 
-export class PropertyStep extends Step {
+export class PropertyStep extends AgentStep {
   /**
    * Initializes the PropertyStep instance.
    *

@@ -4,14 +4,14 @@
 - or modification of this file, via any medium, is strictly prohibited.
  */
 import { Flow } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { HumanMessageEx, MessageTypes } from "@picoflow/core";
 import z from "zod";
 import { ConcurStep1 } from "./concur-step1.js";
 import { ConcurStep2 } from "./concur-step2.js";
 import type { JsonValue, LastResponseType } from "@picoflow/core";
 
-export class InContextStep extends Step {
+export class InContextStep extends AgentStep {
   /**
    * Initializes the InContextStep with the parent Flow instance.
    *

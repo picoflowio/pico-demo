@@ -285,11 +285,11 @@ concurrency contract is described in Section 9.
 ## 4. Add Steps after the Flow shell
 
 Once the flow is registered, implement each stage against the complete
-[Step authoring contract](./step-authoring-contract.md). A conventional stage
-needs only a prompt, tool definitions, and handlers:
+[Step authoring contract](./step-authoring-contract.md). A conversational stage
+extends `AgentStep` and can define prompts, tools, and handlers.
 
 ```ts
-export class CollectCustomerStep extends Step {
+export class CollectCustomerStep extends AgentStep {
   constructor(flow: Flow) {
     super(flow);
   }
@@ -414,7 +414,7 @@ while `concurrentSteps()` creates separate sessions through self-HTTP calls.
 | Session configuration | `getContext`, `addContext`, `setContext` | Initial request `config` is persisted as flow context; restored sessions keep stored context |
 | Step state | `getStepState`, `saveStepState`, `saveTransientStepState` | Keep durable domain values with their owning step; transient values disappear on persistence |
 | Memory | `getMemory()` / `getMemory(namespace)` | Configure summary policy on the container; steps select namespaces with `useMemory` |
-| Models | `configModel`, `getModel`, `getModelSelection` | Flow defaults are inherited by steps; configure per-step overrides with the Step API `.useModel(...)` |
+| Models | `configModel`, `getModel`, `getModelSelection` | Agent steps inherit the flow model and can override it with `.useModel(...)` |
 | Session access | `getSessionId`, `getSessionDoc` | Use sparingly for migration, coordinator state, logging, or diagnostics |
 | Steps | `getStep`, `requireStep`, `getCurrentStep`, `requireCurrentStep`, `getExecutingStep`, `requireExecutingStep` | Use current-step accessors for the durable cursor and executing-step accessors inside nested execution |
 | Tools | `getTool`, `requireTool` | Normally selected and dispatched through step decorators rather than called directly |

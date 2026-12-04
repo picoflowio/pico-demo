@@ -1,4 +1,4 @@
-import { Flow, Step, Tool, go, stay, type ToolResponseType, type ToolType } from "@picoflow/core";
+import { Flow, AgentStep, Tool, go, stay, type ToolResponseType, type ToolType } from "@picoflow/core";
 import { z } from "zod";
 import { PolicyEngine, type ReturnReason } from "./backend/policy-engine.js";
 import { supportRole, returnsInstructions } from "./prompt/support-prompt.js";
@@ -6,7 +6,7 @@ import type { ReturnRequest, VerifiedOrder } from "./support-types.js";
 import { AdjudicateStep } from "./adjudicate-step.js";
 import { TriageStep } from "./triage-step.js";
 
-export class ReturnsStep extends Step {
+export class ReturnsStep extends AgentStep {
   /**
    * Creates the returns specialist step attached to the current support flow.
    *

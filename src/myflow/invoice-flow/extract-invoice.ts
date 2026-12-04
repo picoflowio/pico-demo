@@ -6,7 +6,7 @@
 import { HumanMessage } from "@langchain/core/messages";
 import { finish, Flow, Tool, go } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { z } from "zod";
 import { MessageTypes } from "@picoflow/core";
 import { Prompt } from "@picoflow/core";
@@ -19,7 +19,7 @@ import { HttpContentType } from "@picoflow/core";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export class ExtractInvoiceStep extends Step {
+export class ExtractInvoiceStep extends AgentStep {
   private uploadedFileCleanup?: () => Promise<void>;
 
   /**

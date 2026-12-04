@@ -2,7 +2,7 @@ import {
   Flow,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   TerminateSessionStep,
   Tool,
   direct,
@@ -23,7 +23,7 @@ import { EmployeeBenefitsPrompt } from "./prompt/employee-benefits-prompt.js";
 
 const Instructions = Prompt.file("prompt/medical-plan.md");
 
-export class MedicalPlanStep extends Step {
+export class MedicalPlanStep extends AgentStep {
   /**
    * Initializes the MedicalPlanStep instance.
    *

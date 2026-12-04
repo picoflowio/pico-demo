@@ -2,7 +2,7 @@ import {
   Flow,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   TerminateSessionStep,
   Tool,
   go,
@@ -20,7 +20,7 @@ import { RateQuoteStep } from "./rate-quote-step.js";
 
 const Instructions = Prompt.file("prompt/contact.md");
 
-export class ContactStep extends Step {
+export class ContactStep extends AgentStep {
   /**
    * Initializes the ContactStep instance.
    *

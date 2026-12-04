@@ -2,7 +2,7 @@ import {
   Flow,
   HumanMessageEx,
   Prompt,
-  Step,
+  AgentStep,
   TerminateSessionStep,
   Tool,
   direct,
@@ -24,7 +24,7 @@ import { RateQuoteStep } from "./rate-quote-step.js";
 const Instructions = Prompt.file("prompt/present.md");
 const DeductibleSchema = z.union([z.literal(1000), z.literal(2500), z.literal(5000)]);
 
-export class PresentQuoteStep extends Step {
+export class PresentQuoteStep extends AgentStep {
   /**
    * Initializes the PresentQuoteStep instance.
    *

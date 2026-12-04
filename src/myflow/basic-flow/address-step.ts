@@ -6,13 +6,13 @@
 import { TerminateSessionStep, go, stay } from "@picoflow/core";
 import { Flow, Tool } from "@picoflow/core";
 import { ToolResponseType, ToolType } from "@picoflow/core";
-import { Step } from "@picoflow/core";
+import { AgentStep } from "@picoflow/core";
 import { z } from "zod";
 
 import { ValidateAddress } from "./validators/address-validator.js";
 import { DemoPrompt } from "./prompt/demo-prompt.js";
 
-export class AddressStep extends Step {
+export class AddressStep extends AgentStep {
   /**
    * Initializes the AddressStep with the parent Flow instance.
    *

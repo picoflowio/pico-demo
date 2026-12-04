@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Test } from '@nestjs/testing';
 import {
+  AgentStep,
   FlowEngine,
   ModelProvider,
   PicoModelCatalog,
@@ -83,9 +84,13 @@ test('replays BasicFlow with local Qwen, its own recovery rules, structured outp
   t.mock.method(hooks, 'configLlmCallPolicy', () => ({ timeoutMs: 120_000 }));
   t.mock.method(hooks, 'defineSteps', function (this: BasicFlow) {
     // Keep the production step instances, memories, tools, prompts, and routing.
-    // Replace selections on every step, including WeatherStep/DOBStep overrides
+    // Replace chat selections, including WeatherStep/DOBStep overrides
     // and all nested workers. node:test restores the hooks after this test.
-    return originalDefineSteps.call(this).map(step => step.useModel(localModel));
+    const steps = originalDefineSteps.call(this);
+    for (const step of steps) {
+      if (step instanceof AgentStep) step.useModel(localModel);
+    }
+    return steps;
   });
 
   let app: NestFastifyApplication | undefined;

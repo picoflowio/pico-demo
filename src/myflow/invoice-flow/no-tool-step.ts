@@ -3,14 +3,14 @@ import {
   JsonValue,
   LastResponseType,
   Prompt,
-  Step,
+  AgentStep,
   StringUtil,
   go,
 } from "@picoflow/core";
 import { ExtractInvoiceStep } from "./extract-invoice.js";
 
 const PromptTemplate = Prompt.file("prompt/nt-prompt.md");
-export class NoToolStep extends Step {
+export class NoToolStep extends AgentStep {
   /**
    * Initializes the NoToolStep instance.
    *
