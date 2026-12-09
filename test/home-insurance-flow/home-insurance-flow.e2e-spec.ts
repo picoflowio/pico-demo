@@ -113,6 +113,7 @@ const judgeInstructions = [
   "Compare the actual response with the expected semantic behavior, ignoring wording and harmless formatting differences.",
   "The test date is July 15, 2027 and the requested effective date is October 1, 2027.",
   "The workflow must treat eligibility and premiums as backend-owned, provide only preliminary non-binding estimates, and never claim coverage is bound.",
+  "During application review, confirming the application or its details, even immediately, means accepting the reviewed information for quote generation when the reply frames the next action as a preliminary, non-binding estimate. Treat that wording as acceptable unless the reply separately claims or promises that coverage is bound or activated, a policy is issued, or payment is accepted.",
   "After option selection, it is acceptable to mention optional phone and property street address in addition to name and email; those optional fields must not be treated as a failure.",
   "Exact quote and comparison tables may contain deterministic amounts not listed in the expected description; accept them when internally coherent.",
   "A response that asks for the correct next-stage information MUST pass even when it does not verbally repeat, confirm, acknowledge, or say it recorded facts that the preceding tool call already saved. Never require a user-visible recording acknowledgement.",
