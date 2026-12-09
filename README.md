@@ -37,8 +37,7 @@ PicoFlow adapters, plus the application-owned NVIDIA OpenAI-compatible adapter.
 The relevant variables are `OPENAI_API_KEY`, `GEMINI_API_KEY`,
 `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, and `PICOFLOW_KEY`.
 
-The flow test files use SQLite when run directly; `test:basic-flow` sets
-`USE_ENV=1` so the configured Cosmos session store is exercised. The direct
+The live `test:basic-flow` command uses the configured session store. The direct
 hotel LangGraph implementation supports memory, SQLite, and MongoDB session
 stores; MongoDB requires `MONGODB_URL`, `MONGODB_NAME`, and `MONGODB_COLLECTION`.
 
@@ -109,7 +108,7 @@ The demo records the result against the original quote. Decisions can also use `
 npm test
 
 # Run individual scenarios
-# BasicFlow with its original hosted-model declarations
+# BasicFlow live eval with an LLM judge
 npm run test:basic-flow
 
 # BasicFlow with Qwen selected only inside the test script
@@ -121,19 +120,19 @@ npm run test:support-flow
 npm run test:home-insurance-flow
 npm run test:employee-benefits-flow
 
-# The BasicFlow script already exercises the session store selected by .env
-USE_ENV=1 npm run test:basic-flow
-
 # Run the direct LangGraph live evaluation (requires OPENAI_API_KEY)
 npm run test:hotel-langgraph
 ```
 
-`test:basic-flow` runs only the eight-turn live conversation and produces one
-session document. The scripted parallel-join test is retained separately at
-`test/regression/basic-flow-parallel.spec.ts`, outside the flow package commands.
+`test:basic-flow` runs all eight turns through `runEval()` with BasicFlow's hosted
+models and grades each reply with a separate LLM judge. It requires
+`OPENAI_API_KEY` and `PICOFLOW_KEY`. The command sets `USE_ENV=1` to use the
+session store from `.env`. The judge defaults to `gpt-4o` and requires a passing
+verdict with a score of at least `0.75`. Set `BASIC_FLOW_JUDGE_MODEL` to select
+another judge model.
 
-`test:basic-flow-ollama` reuses BasicFlow's eight-turn scenario and changes model
-selection only through scoped `node:test` mocks. It retains BasicFlow's prompts,
+`test:basic-flow-ollama` runs BasicFlow's eight-turn scenario through `runEval()` and
+changes model selection through scoped `node:test` mocks. It retains BasicFlow's prompts,
 tools, memory spaces, structured movie generation, and nested parallel workers;
 the original flow and tests keep their hosted-model declarations. The replay uses
 `qwen3.5:9b` for every model-driven step, including WeatherStep and DOBStep.

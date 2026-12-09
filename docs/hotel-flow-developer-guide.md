@@ -248,9 +248,11 @@ npm run test:hotel-flow
 [`hotel-flow.scenario.json`](../test/hotel-flow/hotel-flow.scenario.json)
 defines fourteen turns covering criteria collection, same-turn search changes,
 initial and repeated comparisons, booking resumption, and completion. The test
-boots the real NestJS application, checks session continuity and final state,
-and uses a model judge for semantic output. It pins the conversation date to
-July 15, 2027 and skips live execution when credentials are unavailable.
+uses the demo application's configured engine and session store. `runEval()`
+checks session continuity, turn completion, and committed booking state. The
+live LLM judge grades every reply and writes a failure transcript to
+`test/.tmp/hotel-flow-semantic-failure.json` when a verdict fails. The test pins
+the conversation date to July 15, 2027 and skips when credentials are unavailable.
 
 ## Extension checklist
 

@@ -9,67 +9,16 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { Test as NestTest } from '@nestjs/testing';
+import { ChatOpenAI } from '@langchain/openai';
+import { Test } from '@nestjs/testing';
 import {
-  FastifyAdapter,
-  NestFastifyApplication,
-} from '@nestjs/platform-fastify';
+  defineEvalEvaluator, FlowEngine, runEval, type EvalScenarioTurn,
+} from '@picoflow/core';
+import { z } from 'zod';
 import { AppModule } from '../../src/app.module.js';
-import { FlowEngine } from '@picoflow/core';
 
-type RunResponse = {
-  success?: boolean;
-  completed?: boolean;
-  message?: string;
-  session?: string;
-};
-
-type HotelFlowScenario = {
-  flowName: string;
-  judgeModel?: string;
-  judgeMinScore?: number;
-  turns: ScenarioTurn[];
-};
-
-type ScenarioTurn = {
-  label: string;
-  input: string;
-  expectedResponse: string;
-  completed: boolean;
-  minScore?: number;
-};
-
-type TranscriptTurn = ScenarioTurn & {
-  actualResponse?: string;
-  judge?: JudgeResult;
-};
-
-type JudgeResult = {
-  pass: boolean;
-  score: number;
-  reason: string;
-  missing?: string[];
-  contradictions?: string[];
-};
-
-const sqlitePath = join(
-  process.cwd(),
-  'test',
-  '.tmp',
-  'hotel-flow-session.sqlite',
-);
-const scenarioPath = join(
-  process.cwd(),
-  'test',
-  'hotel-flow',
-  'hotel-flow.scenario.json',
-);
-const failureArtifactPath = join(
-  process.cwd(),
-  'test',
-  '.tmp',
-  'hotel-flow-semantic-failure.json',
-);
+const sqlitePath = join(process.cwd(), 'test', '.tmp', 'hotel-flow-session.sqlite');
+const failureArtifactPath = join(process.cwd(), 'test', '.tmp', 'hotel-flow-semantic-failure.json');
 
 const useEnvDocumentDb = process.env.USE_ENV === '1';
 if (!useEnvDocumentDb) {
@@ -97,321 +46,175 @@ if ((process.env.DOCUMENT_DB ?? 'SQLITE').toUpperCase() === 'SQLITE') {
   process.env.SQLITE_PATH ??= sqlitePath;
   mkdirSync(dirname(process.env.SQLITE_PATH), { recursive: true });
 }
-const scenario = loadScenario();
-const judgeModel =
-  process.env.HOTEL_FLOW_JUDGE_MODEL ?? scenario.judgeModel ?? 'gpt-4o';
+
+const scoreSchema = z.number().min(0).max(1);
+const fixture = z.object({
+  flowName: z.literal('HotelFlow'),
+  judgeModel: z.string().optional(),
+  judgeMinScore: scoreSchema.optional(),
+  turns: z.array(z.object({
+    label: z.string().min(1),
+    input: z.string().min(1),
+    expectedResponse: z.string().min(1),
+    completed: z.boolean(),
+    minScore: scoreSchema.optional(),
+  })).min(1),
+}).parse(JSON.parse(readFileSync(new URL('./hotel-flow.scenario.json', import.meta.url), 'utf8')));
+
+const judgeModel = process.env.HOTEL_FLOW_JUDGE_MODEL ?? fixture.judgeModel ?? 'gpt-4o';
+const defaultMinScore = fixture.judgeMinScore ?? 0.75;
+const judgeVerdict = z.strictObject({
+  pass: z.boolean(),
+  score: scoreSchema,
+  reason: z.string().min(1).max(1000),
+  missing: z.array(z.string()),
+  contradictions: z.array(z.string()),
+});
+type TranscriptTurn = (typeof fixture.turns)[number] & {
+  actualResponse: string;
+  judge?: z.infer<typeof judgeVerdict>;
+};
+
+const foundHotels = { step: 'PresentStep', path: ['hotelFound'] };
+const searchResults = defineEvalEvaluator({
+  id: 'hotel-search-results',
+  version: 1,
+  capture: { state: [foundHotels] },
+  inputSchema: z.array(z.unknown()).optional(),
+  prepare({ evidence }) {
+    const observed = evidence.turn?.state.find(({ selection }) =>
+      selection.step === foundHotels.step && selection.path.length === 1 &&
+      selection.path[0] === foundHotels.path[0],
+    )?.value;
+    return observed?.status === 'present' && Array.isArray(observed.value) ? observed.value : undefined;
+  },
+  evaluate(results) {
+    return results?.length
+      ? { status: 'pass', reason: 'Committed state contains hotel search results.' }
+      : { status: 'fail', reason: 'Expected at least one saved hotel search result.' };
+  },
+});
+
+const expectedBookingState = [
+  { step: 'ExploreStep', path: ['json', 'cDate', 'start'], value: '2027-08-01' },
+  { step: 'ExploreStep', path: ['json', 'cDate', 'end'], value: '2027-08-08' },
+  { step: 'ExploreStep', path: ['json', 'cRoomType'], value: ['two beds'] },
+  { step: 'ExploreStep', path: ['json', 'cAmenities'], value: ['freeWiFi', 'freeParking'] },
+  { step: 'ExploreStep', path: ['json', 'cPriceRange', 'max'], value: 700 },
+  { step: 'PresentStep', path: ['hotel'], value: 'Hampton Inn Sherwood Portland' },
+  {
+    step: 'CompareStep', path: ['compare_hotel'],
+    value: ['Hampton Inn Portland-Airport', 'Hampton Inn Portland/Clackamas'],
+  },
+] satisfies NonNullable<EvalScenarioTurn['expectedState']>;
+
+const scenario = {
+  schemaVersion: 1,
+  id: 'hotel-flow',
+  flowName: fixture.flowName,
+  turns: fixture.turns.map(({ label, input, expectedResponse, completed }, index) => {
+    const replyEvaluation = { id: 'reply-behavior', version: 1, reference: index };
+    return {
+      label, input, expectedResponse, completed,
+      ...(label === 'booking confirmation' ? {
+        expectedState: expectedBookingState,
+        evaluations: [replyEvaluation, { id: searchResults.id, version: searchResults.version }],
+      } : { evaluations: [replyEvaluation] }),
+    };
+  }),
+};
+
+const judgeInstructions = [
+  'You are a strict but fair evaluator for an AI hotel booking flow test.',
+  'Compare the actual assistant response to the expected semantic behavior.',
+  'Ignore wording differences, formatting differences, markdown table layout differences, and harmless extra politeness.',
+  'This assistant books Hilton hotels only in the Portland, Oregon metropolitan area.',
+  'The test conversation date is July 15, 2027. This scenario explicitly selects a stay from August 1 through August 8, 2027. It is required and correct for all subsequent search and comparison dates and prices to use 2027; do not mark 2027 comparison dates as incorrect.',
+  'Accept responses that ask for the correct next hotel-search field even if they omit acknowledgement of the prior answer.',
+  'Accept hotel lists when they include hotel names and prices, even if the exact order or formatting differs.',
+  'Accept comparison responses when they include the requested hotels and feature in a table or other structured form.',
+  'In comparison tables, column headers such as Hotel 1, Hotel 2, and Hotel 3 are generic comparison labels; judge the actual hotelName row rather than treating those headers as the original numbered hotel list selection.',
+  'For the amenities reuse turn, fail if the assistant asks the user to choose hotels again instead of reusing the prior comparison hotels.',
+  'Fail if the response asks for the wrong information, skips a required search or comparison behavior, contradicts the expected behavior, or is too vague to be useful.',
+  'Return only JSON with: pass boolean, score number from 0 to 1, reason string, missing string array, contradictions string array.',
+].join(' ');
+
 const testTimeoutMs = Number(process.env.HOTEL_FLOW_TEST_TIMEOUT_MS ?? 900_000);
 const missingLiveConfig = ['OPENAI_API_KEY', 'PICOFLOW_KEY'].filter(
   (key) => !process.env[key]?.trim(),
 );
-const shouldRunLiveTest = missingLiveConfig.length === 0;
-const skipReason = `Missing live HotelFlow config: ${missingLiveConfig.join(', ')}`;
 
 test(
-  'HotelFlow completes a realistic search, comparison, and booking conversation',
-  { timeout: testTimeoutMs, skip: shouldRunLiveTest ? false : skipReason },
-  async () => {
-    const app = await createApp();
-    const server = app.getHttpAdapter().getInstance();
-    let sessionId: string | undefined;
-
-    async function send(message: string): Promise<RunResponse> {
-      const response = await server.inject({
-        method: 'POST',
-        url: '/ai/run',
-        headers: {
-          'content-type': 'application/json',
-          ...(sessionId ? { CHAT_SESSION_ID: sessionId } : {}),
-        },
-        payload: JSON.stringify({
-          message,
-          flowName: scenario.flowName,
-        }),
-      });
-
-      assert.equal(
-        response.statusCode,
-        200,
-        `POST /ai/run failed for "${message}": ${response.payload}`,
-      );
-
-      const body = JSON.parse(response.payload) as RunResponse;
-      assert.equal(body.success, true, `Expected success for "${message}"`);
-      assert.ok(body.session, `Expected session id for "${message}"`);
-
-      const responseSessionId = readSessionHeader(response.headers);
-      if (sessionId) {
-        assert.equal(body.session, sessionId, 'Session id changed in body');
-        assert.equal(
-          responseSessionId,
-          sessionId,
-          'Session id changed in response header',
-        );
-      } else {
-        sessionId = responseSessionId ?? body.session;
-      }
-
-      return body;
-    }
-
+  'HotelFlow completes the live booking scenario and passes the LLM judge',
+  { timeout: testTimeoutMs, skip: missingLiveConfig.length ? 'Missing live HotelFlow config: ' + missingLiveConfig.join(', ') : false },
+  async (context) => {
+    const app = await Test.createTestingModule({ imports: [AppModule] }).compile();
     const transcript: TranscriptTurn[] = [];
-
     try {
-      for (const [index, turn] of scenario.turns.entries()) {
-        logProgress(
-          `turn ${index + 1}/${scenario.turns.length}: ${turn.label}`,
-        );
-        logProgress(`input: ${turn.input}`);
+      await app.init();
+      const judge = new ChatOpenAI({
+        model: judgeModel, temperature: 0, maxRetries: 0, maxTokens: 512,
+      }).withStructuredOutput(judgeVerdict, {
+        name: 'hotel_flow_reply_verdict', method: 'jsonSchema', strict: true,
+      });
+      const report = await runEval({
+        engine: app.get(FlowEngine),
+        scenario,
+        signal: context.signal,
+        includeEvidence: true,
+        evaluatorTimeoutMs: 60_000,
+        evaluators: [searchResults],
+        judge: {
+          model: judgeModel,
+          async judge({ expectedBehavior, reply, reference }, { signal }) {
+            const index = z.number().int().min(0).max(fixture.turns.length - 1).parse(reference);
+            const turn = fixture.turns[index]!;
+            const entry: TranscriptTurn = { ...turn, actualResponse: reply };
+            transcript.push(entry);
+            logProgress('turn ' + (index + 1) + '/' + fixture.turns.length + ' ' + turn.label);
+            logProgress('input: ' + turn.input);
+            logProgress('response: ' + reply);
+            const message = reply.replace(/\s+/g, ' ').trim();
+            assert.ok(message, turn.label + ' expected a non-empty reply');
 
-        const response = await send(turn.input);
-        logProgress(`response: ${preview(response.message)}`);
-
-        const transcriptTurn: TranscriptTurn = {
-          ...turn,
-          actualResponse: response.message,
-        };
-        transcript.push(transcriptTurn);
-
-        assert.equal(
-          response.completed,
-          turn.completed,
-          `${turn.label} completed flag mismatch`,
-        );
-
-        transcriptTurn.judge = await judgeResponse(turn, response);
-        expectSemanticMatch(transcriptTurn, transcript);
-        logProgress(
-          `judge: pass score=${transcriptTurn.judge.score} reason=${preview(
-            transcriptTurn.judge.reason,
-          )}`,
-        );
-      }
-
-      assert.ok(sessionId, 'Expected a session id after conversation');
-      logProgress('checking final session state');
-      await expectSessionState(app, sessionId);
+            const verdict = judgeVerdict.parse(await judge.invoke([
+              ['system', judgeInstructions],
+              ['human', JSON.stringify({
+                turnLabel: turn.label,
+                userInput: turn.input,
+                expectedSemanticBehavior: expectedBehavior,
+                actualAssistantResponse: message,
+              })],
+            ], { signal }));
+            entry.judge = verdict;
+            const minScore = turn.minScore ?? defaultMinScore;
+            const status = verdict.pass && verdict.score >= minScore ? 'pass' : 'fail';
+            logProgress('judge: ' + status + ' score=' + verdict.score + ' reason=' + verdict.reason);
+            if (status === 'fail') {
+              mkdirSync(dirname(failureArtifactPath), { recursive: true });
+              writeFileSync(failureArtifactPath, JSON.stringify({
+                failedTurn: turn.label, judgeModel, minScore, transcript,
+              }, null, 2), 'utf8');
+            }
+            return { status, score: verdict.score, reason: verdict.reason };
+          },
+        },
+      });
+      assert.equal(report.status, 'pass', JSON.stringify(
+        report.turns.filter(({ status }) => status === 'fail' || status === 'error')
+          .map(({ label, checks }) => ({
+            label,
+            checks: checks.filter(({ status }) => status === 'fail' || status === 'error' || status === 'unevaluable'),
+          })), null, 2,
+      ));
+      assert.equal(transcript.filter(({ judge }) => judge !== undefined).length, fixture.turns.length);
       logProgress('final session state ok');
     } finally {
-      try {
-        await app.get(FlowEngine).close();
-      } finally {
-        await app.close();
-      }
+      await app.close();
     }
   },
 );
 
-async function createApp(): Promise<NestFastifyApplication> {
-  const moduleRef = await NestTest.createTestingModule({
-    imports: [AppModule],
-  }).compile();
-
-  const app = moduleRef.createNestApplication<NestFastifyApplication>(
-    new FastifyAdapter(),
-  );
-  await app.init();
-  await app.getHttpAdapter().getInstance().ready();
-  return app;
-}
-
-function readSessionHeader(
-  headers: Record<string, number | string | string[] | undefined>,
-): string | undefined {
-  const header = headers.chat_session_id ?? headers.CHAT_SESSION_ID;
-  return Array.isArray(header) ? header[0] : header?.toString();
-}
-
 function logProgress(message: string): void {
-  if (process.env.HOTEL_FLOW_TEST_LOG === '0') {
-    return;
-  }
-  console.log(`[HotelFlow E2E] ${message}`);
-}
-
-function preview(message?: string, maxLength = 180): string {
-  const compact = message?.replace(/\s+/g, ' ').trim() ?? '';
-  if (compact.length <= maxLength) {
-    return compact;
-  }
-  return `${compact.slice(0, maxLength)}...`;
-}
-
-function loadScenario(): HotelFlowScenario {
-  const parsed = JSON.parse(
-    readFileSync(scenarioPath, 'utf-8'),
-  ) as HotelFlowScenario;
-
-  assert.equal(parsed.flowName, 'HotelFlow');
-  assert.ok(parsed.turns.length > 0, 'Scenario must include turns');
-
-  for (const turn of parsed.turns) {
-    assert.ok(turn.label, 'Scenario turn must include label');
-    assert.ok(turn.input, `${turn.label}: scenario turn must include input`);
-    assert.ok(
-      turn.expectedResponse,
-      `${turn.label}: scenario turn must include expectedResponse`,
-    );
-    assert.equal(
-      typeof turn.completed,
-      'boolean',
-      `${turn.label}: scenario turn must include completed`,
-    );
-  }
-
-  return parsed;
-}
-
-async function judgeResponse(
-  turn: ScenarioTurn,
-  response: RunResponse,
-): Promise<JudgeResult> {
-  const message = response.message?.replace(/\s+/g, ' ').trim();
-  assert.ok(message, `${turn.label}: expected non-empty bot message`);
-
-  const openAiResponse = await fetch(
-    'https://api.openai.com/v1/chat/completions',
-    {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: judgeModel,
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content: [
-              'You are a strict but fair evaluator for an AI hotel booking flow test.',
-              'Compare the actual assistant response to the expected semantic behavior.',
-              'Ignore wording differences, formatting differences, markdown table layout differences, and harmless extra politeness.',
-              'This assistant books Hilton hotels only in the Portland, Oregon metropolitan area.',
-              'The test conversation date is July 15, 2027. This scenario explicitly selects a stay from August 1 through August 8, 2027. It is required and correct for all subsequent search and comparison dates and prices to use 2027; do not mark 2027 comparison dates as incorrect.',
-              'Accept responses that ask for the correct next hotel-search field even if they omit acknowledgement of the prior answer.',
-              'Accept hotel lists when they include hotel names and prices, even if the exact order or formatting differs.',
-              'Accept comparison responses when they include the requested hotels and feature in a table or other structured form.',
-              'In comparison tables, column headers such as Hotel 1, Hotel 2, and Hotel 3 are generic comparison labels; judge the actual hotelName row rather than treating those headers as the original numbered hotel list selection.',
-              'For the amenities reuse turn, fail if the assistant asks the user to choose hotels again instead of reusing the prior comparison hotels.',
-              'Fail if the response asks for the wrong information, skips a required search or comparison behavior, contradicts the expected behavior, or is too vague to be useful.',
-              'Return only JSON with: pass boolean, score number from 0 to 1, reason string, missing string array, contradictions string array.',
-            ].join(' '),
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({
-              turnLabel: turn.label,
-              userInput: turn.input,
-              expectedSemanticBehavior: turn.expectedResponse,
-              actualAssistantResponse: message,
-            }),
-          },
-        ],
-      }),
-    },
-  );
-
-  if (!openAiResponse.ok) {
-    assert.fail(
-      `${turn.label}: judge request failed: ${await openAiResponse.text()}`,
-    );
-  }
-
-  const result = (await openAiResponse.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = result.choices?.[0]?.message?.content;
-  assert.ok(content, `${turn.label}: judge returned empty response`);
-
-  try {
-    return JSON.parse(content) as JudgeResult;
-  } catch (_error) {
-    assert.fail(`${turn.label}: judge returned invalid JSON: ${content}`);
-  }
-}
-
-function expectSemanticMatch(
-  turn: TranscriptTurn,
-  transcript: TranscriptTurn[],
-): void {
-  const judge = turn.judge;
-  assert.ok(judge, `${turn.label}: missing judge result`);
-
-  const minScore = turn.minScore ?? scenario.judgeMinScore ?? 0.75;
-  const passed = judge.pass === true && judge.score >= minScore;
-
-  if (!passed) {
-    writeFileSync(
-      failureArtifactPath,
-      JSON.stringify(
-        {
-          failedTurn: turn.label,
-          judgeModel,
-          minScore,
-          transcript,
-        },
-        null,
-        2,
-      ),
-      'utf-8',
-    );
-  }
-
-  assert.equal(
-    passed,
-    true,
-    [
-      `${turn.label}: semantic judge failed`,
-      `score=${judge.score}, minScore=${minScore}`,
-      `reason=${judge.reason}`,
-      `actual=${turn.actualResponse}`,
-      `artifact=${failureArtifactPath}`,
-    ].join('\n'),
-  );
-}
-
-async function expectSessionState(
-  app: NestFastifyApplication,
-  sessionId: string,
-): Promise<void> {
-  const sessionDoc = await app
-    .get(FlowEngine)
-    .getFlowSession()
-    .fetchAll(sessionId);
-  assert.equal(sessionDoc.flow?.name, 'HotelFlow');
-  const hotelFlow = sessionDoc.flow;
-
-  assert.ok(hotelFlow, 'Expected HotelFlow session document');
-
-  const searchJson = stepState(hotelFlow, 'ExploreStep').json;
-  assert.equal(searchJson.cDate.start, '2027-08-01');
-  assert.equal(searchJson.cDate.end, '2027-08-08');
-  assert.deepEqual(searchJson.cRoomType, ['two beds']);
-  assert.deepEqual(searchJson.cAmenities, ['freeWiFi', 'freeParking']);
-  assert.equal(searchJson.cPriceRange.max, 700);
-
-  const hotelFound = stepState(hotelFlow, 'PresentStep').hotelFound;
-  assert.ok(Array.isArray(hotelFound), 'Expected hotel search results');
-  assert.ok(hotelFound.length > 0, 'Expected at least one hotel result');
-
-  assert.equal(
-    stepState(hotelFlow, 'PresentStep').hotel,
-    'Hampton Inn Sherwood Portland',
-  );
-
-  const comparedHotels = stepState(hotelFlow, 'CompareStep').compare_hotel;
-  assert.deepEqual(comparedHotels, [
-    'Hampton Inn Portland-Airport',
-    'Hampton Inn Portland/Clackamas',
-  ]);
-}
-
-function stepState(
-  flow: { steps?: Array<{ name?: string; state?: Record<string, any> }> },
-  stepName: string,
-): Record<string, any> {
-  const step = flow.steps?.find((candidate) => candidate.name === stepName);
-  assert.ok(step, `Expected ${stepName} in HotelFlow session`);
-  return step.state ?? {};
+  if (process.env.HOTEL_FLOW_TEST_LOG !== '0') console.log('[HotelFlow Eval] ' + message);
 }

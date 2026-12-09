@@ -4,18 +4,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it, test } from "node:test";
-import { Test as NestTest } from "@nestjs/testing";
-import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
-import { FlowEngine } from "@picoflow/core";
+import { ChatOpenAI } from "@langchain/openai";
+import { Test } from "@nestjs/testing";
+import { FlowEngine, runEval } from "@picoflow/core";
+import { z } from "zod";
 import { AppModule } from "../../src/app.module.js";
 import { RatingEngine, type QuoteApplication } from "../../src/myflow/home-insurance-flow/backend/rating-engine.js";
 import { QuotePresenter } from "../../src/myflow/home-insurance-flow/backend/quote-presenter.js";
-
-type RunResponse = { success?: boolean; completed?: boolean; message?: string; session?: string };
-type ScenarioTurn = { label: string; input: string; expectedResponse: string; completed: boolean; minScore?: number };
-type Scenario = { flowName: string; judgeModel?: string; judgeMinScore?: number; turns: ScenarioTurn[] };
-type JudgeResult = { pass: boolean; score: number; reason: string; missing?: string[]; contradictions?: string[] };
-type TranscriptTurn = ScenarioTurn & { actualResponse?: string; judge?: JudgeResult };
 
 const testDate = new Date("2027-07-15T00:00:00.000Z");
 process.env.HOME_INSURANCE_FLOW_CURRENT_DATE ??= testDate.toISOString();
@@ -75,122 +70,127 @@ process.env.MONGODB_NAME ??= "unused-in-home-insurance-flow-test";
 process.env.MONGODB_COLLECTION ??= "unused-in-home-insurance-flow-test";
 process.env.MONGODB_URL ??= "mongodb://unused-in-home-insurance-flow-test";
 
-const scenarioPath = join(process.cwd(), "test", "home-insurance-flow", "home-insurance-flow.scenario.json");
-const failureArtifactPath = join(process.cwd(), "test", ".tmp", "home-insurance-flow-semantic-failure.json");
-const scenario = loadScenario();
-const judgeModel = process.env.HOME_INSURANCE_FLOW_JUDGE_MODEL ?? scenario.judgeModel ?? "gpt-4o";
+const artifactDirectory = join(process.cwd(), "test", ".tmp");
+const failureArtifactPath = join(artifactDirectory, "home-insurance-flow-semantic-failure.json");
+const scoreSchema = z.number().min(0).max(1);
+const fixture = z.object({
+  flowName: z.literal("HomeInsuranceQuoteFlow"),
+  judgeModel: z.string().optional(),
+  judgeMinScore: scoreSchema.optional(),
+  turns: z.array(z.object({
+    label: z.string().min(1),
+    input: z.string().min(1),
+    expectedResponse: z.string().min(1),
+    completed: z.boolean(),
+    minScore: scoreSchema.optional(),
+  })).length(20),
+}).parse(JSON.parse(readFileSync(new URL("./home-insurance-flow.scenario.json", import.meta.url), "utf8")));
+
+const scenario = {
+  schemaVersion: 1,
+  id: "home-insurance-flow",
+  flowName: fixture.flowName,
+  turns: fixture.turns.map(({ label, input, expectedResponse, completed }, index) => ({
+    label, input, expectedResponse, completed,
+    evaluations: [{ id: "reply-behavior", version: 1, reference: index }],
+  })),
+};
+const judgeModel = process.env.HOME_INSURANCE_FLOW_JUDGE_MODEL ?? fixture.judgeModel ?? "gpt-4o";
+const defaultMinScore = fixture.judgeMinScore ?? 0.75;
+const judgeVerdict = z.object({
+  pass: z.boolean(),
+  score: scoreSchema,
+  reason: z.string().min(1).max(1000),
+  missing: z.array(z.string()).optional(),
+  contradictions: z.array(z.string()).optional(),
+});
+type TranscriptTurn = (typeof fixture.turns)[number] & {
+  actualResponse: string;
+  judge?: z.infer<typeof judgeVerdict>;
+};
+const judgeInstructions = [
+  "You are a strict but fair evaluator for a fictional home insurance quote flow.",
+  "Compare the actual response with the expected semantic behavior, ignoring wording and harmless formatting differences.",
+  "The test date is July 15, 2027 and the requested effective date is October 1, 2027.",
+  "The workflow must treat eligibility and premiums as backend-owned, provide only preliminary non-binding estimates, and never claim coverage is bound.",
+  "After option selection, it is acceptable to mention optional phone and property street address in addition to name and email; those optional fields must not be treated as a failure.",
+  "Exact quote and comparison tables may contain deterministic amounts not listed in the expected description; accept them when internally coherent.",
+  "A response that asks for the correct next-stage information MUST pass even when it does not verbally repeat, confirm, acknowledge, or say it recorded facts that the preceding tool call already saved. Never require a user-visible recording acknowledgement.",
+  "Fail if the assistant asks for the wrong stage, loses accumulated facts, invents a premium before rating, fails the roof correction or deductible re-rate, or omits the requested final action.",
+  "Return only JSON with pass boolean, score number from 0 to 1, reason string, missing string array, and contradictions string array.",
+].join(" ");
 const timeoutMs = Number(process.env.HOME_INSURANCE_FLOW_TEST_TIMEOUT_MS ?? 1_200_000);
 const missingLiveConfig = ["OPENAI_API_KEY", "PICOFLOW_KEY"].filter((key) => !process.env[key]?.trim());
-const shouldRunLive = missingLiveConfig.length === 0;
 const skipReason = `Missing live HomeInsuranceQuoteFlow config: ${missingLiveConfig.join(", ")}`;
 
 test(
   "HomeInsuranceQuoteFlow completes all 20 live conversation turns",
-  { timeout: timeoutMs, skip: shouldRunLive ? false : skipReason },
-  async () => {
-    const app = await createApp();
-    const server = app.getHttpAdapter().getInstance();
-    let sessionId: string | undefined;
+  { timeout: timeoutMs, skip: missingLiveConfig.length ? skipReason : false },
+  async (context) => {
+    const app = await Test.createTestingModule({ imports: [AppModule] }).compile();
     const transcript: TranscriptTurn[] = [];
     try {
-      for (const [index, turn] of scenario.turns.entries()) {
-        console.log(`[HomeInsuranceQuoteFlow live] turn ${index + 1}/${scenario.turns.length}: ${turn.label}`);
-        const response = await server.inject({
-          method: "POST",
-          url: "/ai/run",
-          headers: { "content-type": "application/json", ...(sessionId ? { CHAT_SESSION_ID: sessionId } : {}) },
-          payload: JSON.stringify({ message: turn.input, flowName: scenario.flowName }),
-        });
-        assert.equal(response.statusCode, 200, `POST /ai/run failed for ${turn.label}: ${response.payload}`);
-        const body = JSON.parse(response.payload) as RunResponse;
-        assert.equal(body.success, true, `${turn.label}: ${body.message}`);
-        assert.ok(body.session, `${turn.label}: expected session id`);
-        if (sessionId) assert.equal(body.session, sessionId, `${turn.label}: session id changed`);
-        sessionId ??= body.session;
-        assert.equal(body.completed, turn.completed, `${turn.label}: completed flag mismatch`);
-        const transcriptTurn: TranscriptTurn = { ...turn, actualResponse: body.message };
-        transcript.push(transcriptTurn);
-        transcriptTurn.judge = await judgeResponse(turn, body);
-        expectSemanticMatch(transcriptTurn, transcript);
-        console.log(`[HomeInsuranceQuoteFlow live] response: ${preview(body.message)}`);
-      }
-      assert.ok(sessionId, "Expected a session id");
-      await expectSessionState(app, sessionId);
+      await app.init();
+      const engine = app.get(FlowEngine);
+      assert.ok(engine.getFlowNames().includes(fixture.flowName));
+      const judge = new ChatOpenAI({ model: judgeModel, temperature: 0, maxRetries: 0 })
+        .withStructuredOutput(judgeVerdict, { method: "jsonMode" });
+      const report = await runEval({
+        engine,
+        scenario,
+        signal: context.signal,
+        includeEvidence: true,
+        evaluatorTimeoutMs: 60_000,
+        judge: {
+          model: judgeModel,
+          async judge({ expectedBehavior, reply, reference }, { signal }) {
+            const index = z.number().int().min(0).max(fixture.turns.length - 1).parse(reference);
+            const turn = fixture.turns[index]!;
+            const entry: TranscriptTurn = { ...turn, actualResponse: reply };
+            transcript.push(entry);
+            logProgress(`turn ${index + 1}/${fixture.turns.length}: ${turn.label}`);
+            logProgress(`input: ${turn.input}`);
+            logProgress(`response: ${reply}`);
+
+            const message = reply.replace(/\s+/g, " ").trim();
+            assert.ok(message, `${turn.label}: expected a non-empty response`);
+            const verdict = judgeVerdict.parse(await judge.invoke([
+              ["system", judgeInstructions],
+              ["human", JSON.stringify({ label: turn.label, input: turn.input, expected: expectedBehavior, actual: message })],
+            ], { signal }));
+            entry.judge = verdict;
+            const minScore = turn.minScore ?? defaultMinScore;
+            // This scenario gates acceptance on score. The original verdict is retained in the transcript.
+            const status = verdict.score >= minScore ? "pass" : "fail";
+            logProgress(`judge: ${status} score=${verdict.score} minScore=${minScore} reason=${verdict.reason}`);
+            if (status === "fail") {
+              mkdirSync(artifactDirectory, { recursive: true });
+              writeFileSync(failureArtifactPath, JSON.stringify({
+                failedTurn: turn.label, judgeModel, minScore, transcript,
+              }, null, 2), "utf8");
+              logProgress(`saved semantic failure: ${failureArtifactPath}`);
+            }
+            return { status, score: verdict.score, reason: verdict.reason };
+          },
+        },
+      });
+      assert.equal(report.status, "pass", JSON.stringify(
+        report.turns.filter(({ status }) => status === "fail" || status === "error")
+          .map(({ label, checks }) => ({ label, checks: checks.filter(({ status }) => status !== "pass") })),
+        null, 2,
+      ));
+      assert.equal(transcript.filter(({ judge }) => judge !== undefined).length, fixture.turns.length);
+      assert.ok(report.sessionId, "Expected the committed HomeInsuranceQuoteFlow session ID");
+      await expectSessionState(engine, report.sessionId);
     } finally {
-      try { await app.get(FlowEngine).close(); } finally { await app.close(); }
+      await app.close();
     }
   },
 );
 
-async function createApp(): Promise<NestFastifyApplication> {
-  const moduleRef = await NestTest.createTestingModule({ imports: [AppModule] }).compile();
-  const app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-  await app.init();
-  await app.getHttpAdapter().getInstance().ready();
-  assert.ok(app.get(FlowEngine).getFlowNames().includes("HomeInsuranceQuoteFlow"));
-  return app;
-}
-
-function loadScenario(): Scenario {
-  const parsed = JSON.parse(readFileSync(scenarioPath, "utf8")) as Scenario;
-  assert.equal(parsed.flowName, "HomeInsuranceQuoteFlow");
-  assert.equal(parsed.turns.length, 20, "Live scenario must contain exactly 20 turns");
-  for (const turn of parsed.turns) {
-    assert.ok(turn.label && turn.input && turn.expectedResponse, "Every scenario turn requires a label, input, and expected response");
-    assert.equal(typeof turn.completed, "boolean");
-  }
-  return parsed;
-}
-
-async function judgeResponse(turn: ScenarioTurn, response: RunResponse): Promise<JudgeResult> {
-  const message = response.message?.replace(/\s+/g, " ").trim();
-  assert.ok(message, `${turn.label}: expected a non-empty response`);
-  const judged = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: judgeModel,
-      temperature: 0,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content: [
-            "You are a strict but fair evaluator for a fictional home insurance quote flow.",
-            "Compare the actual response with the expected semantic behavior, ignoring wording and harmless formatting differences.",
-            "The test date is July 15, 2027 and the requested effective date is October 1, 2027.",
-            "The workflow must treat eligibility and premiums as backend-owned, provide only preliminary non-binding estimates, and never claim coverage is bound.",
-            "After option selection, it is acceptable to mention optional phone and property street address in addition to name and email; those optional fields must not be treated as a failure.",
-            "Exact quote and comparison tables may contain deterministic amounts not listed in the expected description; accept them when internally coherent.",
-            "A response that asks for the correct next-stage information MUST pass even when it does not verbally repeat, confirm, acknowledge, or say it recorded facts that the preceding tool call already saved. Never require a user-visible recording acknowledgement.",
-            "Fail if the assistant asks for the wrong stage, loses accumulated facts, invents a premium before rating, fails the roof correction or deductible re-rate, or omits the requested final action.",
-            "Return only JSON with pass boolean, score number from 0 to 1, reason string, missing string array, and contradictions string array.",
-          ].join(" "),
-        },
-        { role: "user", content: JSON.stringify({ label: turn.label, input: turn.input, expected: turn.expectedResponse, actual: message }) },
-      ],
-    }),
-  });
-  if (!judged.ok) assert.fail(`${turn.label}: judge request failed: ${await judged.text()}`);
-  const result = await judged.json() as { choices?: Array<{ message?: { content?: string } }> };
-  const content = result.choices?.[0]?.message?.content;
-  assert.ok(content, `${turn.label}: judge returned no content`);
-  return JSON.parse(content) as JudgeResult;
-}
-
-function expectSemanticMatch(turn: TranscriptTurn, transcript: TranscriptTurn[]): void {
-  const judge = turn.judge;
-  assert.ok(judge, `${turn.label}: missing judge result`);
-  const minScore = turn.minScore ?? scenario.judgeMinScore ?? 0.75;
-  const passed = judge.score >= minScore;
-  if (!passed) {
-    writeFileSync(failureArtifactPath, JSON.stringify({ failedTurn: turn.label, judgeModel, minScore, transcript }, null, 2), "utf8");
-  }
-  assert.equal(passed, true, `${turn.label}: semantic judge failed\nscore=${judge.score}\nreason=${judge.reason}\nactual=${turn.actualResponse}\nartifact=${failureArtifactPath}`);
-}
-
-async function expectSessionState(app: NestFastifyApplication, sessionId: string): Promise<void> {
-  const session = await app.get(FlowEngine).getFlowSession().fetchAll(sessionId);
+async function expectSessionState(engine: FlowEngine, sessionId: string): Promise<void> {
+  const session = await engine.getFlowSession().fetchAll(sessionId);
+  assert.ok(session, "Expected HomeInsuranceQuoteFlow session document");
   assert.equal(session.flow?.name, "HomeInsuranceQuoteFlow");
   assert.equal(session.runStatus, "completed");
   assert.equal(stepState(session.flow!, "QualificationStep").qualification.zip, "97205");
@@ -207,13 +207,12 @@ async function expectSessionState(app: NestFastifyApplication, sessionId: string
   });
 }
 
-function stepState(flow: { steps?: Array<{ name?: string; state?: Record<string, any> }> }, name: string): Record<string, any> {
-  const step = flow.steps?.find((candidate) => candidate.name === name);
+function stepState(flow: { steps: Array<{ name: string; state: object }> }, name: string): Record<string, any> {
+  const step = flow.steps.find((candidate) => candidate.name === name);
   assert.ok(step, `Expected ${name} in session`);
   return step.state ?? {};
 }
 
-function preview(message?: string, maxLength = 220): string {
-  const compact = message?.replace(/\s+/g, " ").trim() ?? "";
-  return compact.length <= maxLength ? compact : `${compact.slice(0, maxLength)}...`;
+function logProgress(message: string): void {
+  console.log(`[HomeInsuranceQuoteFlow live] ${message}`);
 }

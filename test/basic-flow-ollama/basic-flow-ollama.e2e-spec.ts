@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
-import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModule } from '@nestjs/testing';
 import {
   AgentStep,
   FlowEngine,
   ModelProvider,
   PicoModelCatalog,
+  runEval,
   type FlowType,
   type LlmCallPolicy,
   type ModelSelection,
@@ -57,7 +57,6 @@ type RecordedTurn = {
   turn: number;
   label: string;
   user: string;
-  httpStatus: number;
   response: RunBody;
   currentStep?: string;
 };
@@ -93,7 +92,7 @@ test('replays BasicFlow with local Qwen, its own recovery rules, structured outp
     return steps;
   });
 
-  let app: NestFastifyApplication | undefined;
+  let app: TestingModule | undefined;
   let sessionId: string | undefined;
   let structuredCalls = 0;
   const structuredAttempts: Record<string, unknown>[] = [];
@@ -112,10 +111,8 @@ test('replays BasicFlow with local Qwen, its own recovery rules, structured outp
     const tags = await tagsResponse.json() as { models: { name: string }[] };
     assert(tags.models.some(model => model.name === tag), `Install the local model first: ollama pull ${tag}`);
 
-    const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
-    app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
+    app = await Test.createTestingModule({ imports: [AppModule] }).compile();
     await app.init();
-    await app.getHttpAdapter().getInstance().ready();
     const engine = app.get(FlowEngine);
     // This endpoint override belongs to this test's engine, retaining AppModule's
     // configured session clients and all other providers.
@@ -166,69 +163,63 @@ test('replays BasicFlow with local Qwen, its own recovery rules, structured outp
     console.log(`Model: ${modelId}; endpoint: ${baseUrl}`);
     console.log(`Session retention: ${keepSession ? 'preserved' : 'deleted after replay'}; store: ${report.sessionStore}`);
 
-    for (const [index, turn] of scenario.turns.entries()) {
-      console.log(`\n[Turn ${index + 1}] ${turn.label}; User: ${turn.input}`);
-      const response = await app.inject({
-        method: 'POST', url: '/ai/run', headers: sessionId ? { CHAT_SESSION_ID: sessionId } : {},
-        payload: {
-          flowName: 'BasicFlow', message: turn.input,
-          ...(index === 0 ? { config: { myRunData: { source: 'basic-flow-ollama-test' } } } : {}),
-        },
-      });
-      const body = response.json<RunBody>();
-      const recorded: RecordedTurn = { turn: index + 1, label: turn.label, user: turn.input, httpStatus: response.statusCode, response: body };
-      transcript.push(recorded);
-      console.log(`[Turn ${index + 1}] Assistant: ${body.message}`);
-      assert.equal(response.statusCode, 200, JSON.stringify(body));
-      assert.equal(body.success, true, JSON.stringify(body));
-      assert.equal(body.completed, turn.completed, turn.label);
-      assert(body.session, 'BasicFlow must return its server-assigned session ID.');
-      if (sessionId) assert.equal(body.session, sessionId, 'Session continuity must be preserved.');
-      else {
-        sessionId = body.session;
-        report.sessionId = sessionId;
-        console.log(`Session: ${sessionId}`);
-      }
-      assert.equal(response.headers.chat_session_id, sessionId);
-      assert(body.message?.trim(), `${turn.label}: expected a nonempty assistant response`);
-      for (const text of turn.responseMustInclude) {
-        assert(body.message.toLowerCase().includes(text.toLowerCase()),
-          `${turn.label}: response must include ${JSON.stringify(text)}. ${turn.expectedResponse}\nActual: ${body.message}`);
-      }
+    const evaluation = await runEval({
+      engine,
+      scenario: { ...scenario, schemaVersion: 1, id: 'basic-flow-ollama' },
+      firstTurnConfig: { myRunData: { source: 'basic-flow-ollama-test' } },
+      signal: t.signal,
+      includeEvidence: true,
+      async onTurn({ index, response }) {
+        const turn = scenario.turns[index]!;
+        const recorded: RecordedTurn = { turn: index + 1, label: turn.label, user: turn.input, response };
+        transcript.push(recorded);
+        console.log(`\n[Turn ${index + 1}] ${turn.label}; User: ${turn.input}`);
+        console.log(`[Turn ${index + 1}] Assistant: ${response.message}`);
+        if (!response.success) return;
 
-      const session = await engine.getFlowSession().fetchAll(sessionId);
-      assert(session?.flow);
-      const flow = session.flow;
-      recorded.currentStep = flow.currentStep;
-      assert.equal(flow.name, 'BasicFlow');
-      assert.equal(flow.currentStep, turn.expectedActiveStep, turn.label);
-      assert.equal(session.runStatus, turn.completed ? 'completed' : 'running');
-      assert.deepEqual(flow.model, { provider: 'ollama', name: tag, params: localModel.params, retryAttempts: 3 });
-      for (const step of flow.steps) {
-        assert(step.model === undefined || (step.model.provider === 'ollama' && step.model.name === tag),
-          `${step.name} must use Qwen, including nested workers.`);
-      }
-      assert.deepEqual(session.error, [], `Turn ${index + 1}: unexpected session errors`);
-      if (index < 2) {
-        assert.equal(state(flow, 'WeatherStep').city_LA, undefined);
-        assert.equal(state(flow, 'WeatherStep').city_NYC, undefined);
-      }
-      if (index >= 2) {
-        assert.equal(state(flow, 'WeatherStep').city_LA, 72);
-        assert.equal(state(flow, 'WeatherStep').city_NYC, 83);
-      }
-      if (index >= 3) assert.deepEqual(state(flow, 'FavoritesStep').favorites, {
-        favoriteColor: 'blue', favoriteMovie: 'Star Wars', favoriteSeason: 'summer',
-      });
-      if (turn.input === 'John Doe') {
-        assert.equal(state(flow, 'NameStep').name, undefined);
-        assert.equal(state(flow, 'InContextStep').who, undefined);
-        assert.equal(state(flow, 'ConcurStep1').concurStep1_tool, undefined);
-        assert.equal(state(flow, 'DOBStep').year, undefined);
-        assert.match(body.message, /John Doe/i);
-      }
-      if (index >= 5) assertNestedResults(flow);
-    }
+        if (!sessionId) {
+          sessionId = response.session;
+          report.sessionId = sessionId;
+          console.log(`Session: ${sessionId}`);
+        }
+        assert(response.message?.trim(), `${turn.label}: expected a nonempty assistant response`);
+        const session = await engine.getFlowSession().fetchAll(response.session);
+        assert(session?.flow);
+        const flow = session.flow;
+        recorded.currentStep = flow.currentStep;
+        assert.equal(flow.name, 'BasicFlow');
+        assert.equal(session.runStatus, turn.completed ? 'completed' : 'running');
+        assert.deepEqual(flow.model, { provider: 'ollama', name: tag, params: localModel.params, retryAttempts: 3 });
+        for (const step of flow.steps) {
+          assert(step.model === undefined || (step.model.provider === 'ollama' && step.model.name === tag),
+            `${step.name} must use Qwen, including nested workers.`);
+        }
+        assert.deepEqual(session.error, [], `Turn ${index + 1}: unexpected session errors`);
+        if (index < 2) {
+          assert.equal(state(flow, 'WeatherStep').city_LA, undefined);
+          assert.equal(state(flow, 'WeatherStep').city_NYC, undefined);
+        }
+        if (index >= 2) {
+          assert.equal(state(flow, 'WeatherStep').city_LA, 72);
+          assert.equal(state(flow, 'WeatherStep').city_NYC, 83);
+        }
+        if (index >= 3) assert.deepEqual(state(flow, 'FavoritesStep').favorites, {
+          favoriteColor: 'blue', favoriteMovie: 'Star Wars', favoriteSeason: 'summer',
+        });
+        if (turn.input === 'John Doe') {
+          assert.equal(state(flow, 'NameStep').name, undefined);
+          assert.equal(state(flow, 'InContextStep').who, undefined);
+          assert.equal(state(flow, 'ConcurStep1').concurStep1_tool, undefined);
+          assert.equal(state(flow, 'DOBStep').year, undefined);
+          assert.match(response.message, /John Doe/i);
+        }
+        if (index >= 5) assertNestedResults(flow);
+      },
+    });
+    assert.equal(evaluation.status, 'pass', JSON.stringify(
+      evaluation.turns.filter(({ status }) => status === 'fail' || status === 'error'), null, 2,
+    ));
+    assert(sessionId, 'BasicFlow must return its server-assigned session ID.');
 
     const session = await engine.getFlowSession().fetchAll(sessionId);
     assert(session?.flow);

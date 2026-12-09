@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { FlowEngine, ModelProvider } from "@picoflow/core";
+import { defineEvalEvaluator, FlowEngine, ModelProvider, runEval } from "@picoflow/core";
+import { z } from "zod";
 import { OrderBook } from "../../src/myflow/support-flow/backend/order-book.js";
 import { PolicyEngine } from "../../src/myflow/support-flow/backend/policy-engine.js";
 import { GenReceipt } from "../../src/myflow/support-flow/gen-receipt.js";
@@ -70,13 +71,41 @@ const testTimeoutMs = Number(
   process.env.SUPPORT_FLOW_TEST_TIMEOUT_MS ?? 900_000,
 );
 
-type Scenario = {
-  flowName: string;
-  turns: { label: string; input: string; expectedResponse: string; completed: boolean; minScore?: number }[];
+const fixture = z.object({
+  flowName: z.literal("SupportFlow"),
+  turns: z.array(z.object({
+    label: z.string().min(1),
+    input: z.string(),
+    expectedResponse: z.string().min(1),
+    completed: z.boolean(),
+  })).length(9),
+}).parse(JSON.parse(readFileSync(new URL("./support-flow.scenario.json", import.meta.url), "utf8")));
+
+const nonEmptyReply = defineEvalEvaluator({
+  id: "non-empty-reply",
+  version: 1,
+  inputSchema: z.object({ reply: z.string(), index: z.number().int().min(0).max(fixture.turns.length - 1) }),
+  prepare: ({ reply, reference }) => ({ reply, index: reference }),
+  evaluate({ reply, index }) {
+    const turn = fixture.turns[index]!;
+    console.log(`[SupportFlow E2E] turn ${index + 1}/${fixture.turns.length}: ${turn.label}`);
+    console.log(`[SupportFlow E2E] input: ${turn.input}`);
+    console.log(`[SupportFlow E2E] response: ${reply}`);
+    return reply.trim()
+      ? { status: "pass", reason: "The turn returned a reply." }
+      : { status: "fail", reason: "Expected a non-empty reply." };
+  },
+});
+
+const scenario = {
+  schemaVersion: 1,
+  id: "support-flow",
+  flowName: fixture.flowName,
+  turns: fixture.turns.map((turn, index) => ({
+    ...turn,
+    evaluations: [{ id: nonEmptyReply.id, version: nonEmptyReply.version, reference: index }],
+  })),
 };
-const scenario = JSON.parse(readFileSync(join(process.cwd(), "test", "support-flow", "support-flow.scenario.json"), "utf8")) as Scenario;
-assert.equal(scenario.flowName, "SupportFlow");
-assert.equal(scenario.turns.length, 9);
 
 it(
   "runs the full SupportFlow turn-by-turn scenario",
@@ -84,31 +113,25 @@ it(
     timeout: testTimeoutMs,
     skip: runLive ? false : liveSkipReason,
   },
-  async () => {
+  async (context) => {
     const engine = await FlowEngine.create({
       flows: [SupportFlow],
       providers: ModelProvider.createBuiltinAdapters({
         openai: { apiKey: process.env.OPENAI_API_KEY },
       }),
     });
-    let sessionId: string | undefined;
     try {
-      const send = async (userMessage: string) => {
-        const response = await engine.run({ flowName: "SupportFlow", userMessage, sessionId });
-        assert.equal(response.success, true, response.message);
-        sessionId = response.session;
-        return response;
-      };
+      const report = await runEval({
+        engine, scenario, signal: context.signal, includeEvidence: true, evaluators: [nonEmptyReply],
+      });
+      assert.equal(report.status, "pass", JSON.stringify(
+        report.turns.filter(({ status }) => status === "fail" || status === "error")
+          .map(({ label, checks }) => ({ label, checks: checks.filter(({ status }) => status !== "pass") })),
+        null, 2,
+      ));
+      assert.ok(report.sessionId, "Expected the committed SupportFlow session ID");
 
-      for (const [index, turn] of scenario.turns.entries()) {
-        console.log(`[SupportFlow E2E] turn ${index + 1}/${scenario.turns.length}: ${turn.label}`);
-        const response = await send(turn.input);
-        assert.equal(response.completed, turn.completed, `${turn.label}: completed flag mismatch`);
-        assert.ok(response.message?.trim(), `${turn.label}: expected a non-empty response`);
-        console.log(`[SupportFlow E2E] response: ${response.message?.replace(/\s+/g, " ").slice(0, 180)}`);
-      }
-
-      const completed = await engine.getFlowSession().fetchAll(sessionId!);
+      const completed = await engine.getFlowSession().fetchAll(report.sessionId);
       assert.equal(completed?.runStatus, "completed");
       assert.equal(completed?.flow.currentStep, "TerminateSessionStep");
       const triage = completed?.flow.steps.find((step) => step.name === "TriageStep");

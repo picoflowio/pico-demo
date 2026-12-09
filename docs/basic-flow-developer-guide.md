@@ -274,20 +274,11 @@ npm run test:basic-flow
 ```
 
 [`basic-flow.scenario.json`](../test/basic-flow/basic-flow.scenario.json)
-defines an eight-turn conversation. The end-to-end test boots the real NestJS
-application with the configured OpenAI models, sends all eight turns in order,
-checks required response terms, verifies the persisted `currentStep` after every
-turn, and inspects final state. It requires `OPENAI_API_KEY` and `PICOFLOW_KEY`.
-
-For a fast deterministic contract check without provider calls, run:
-
-```sh
-npm run test:basic-flow:contract
-```
-
-The contract variant uses a scripted model but still exercises the controller,
-engine, tools, transitions, SQLite session store, nested steps, and the same
-persisted-state assertions.
+defines the eight-turn conversation. `runEval()` checks tool dispatch, transitions,
+committed state, and completion with the hosted BasicFlow models. A separate LLM
+judge grades all eight replies. The command sets `USE_ENV=1` to use the session
+store from `.env` and requires `OPENAI_API_KEY` and `PICOFLOW_KEY`. Set `BASIC_FLOW_JUDGE_MODEL` to
+change the judge from `gpt-4o`.
 
 When extending the flow, add scenario turns for every new stay/go decision and
 assert the owning step's durable state. For nested work, also inspect the

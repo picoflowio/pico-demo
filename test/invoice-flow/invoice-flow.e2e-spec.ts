@@ -9,16 +9,25 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { Test as NestTest } from "@nestjs/testing";
 import {
   FastifyAdapter,
   NestFastifyApplication,
 } from "@nestjs/platform-fastify";
-import { FlowEngine } from "@picoflow/core";
+import { defineEvalEvaluator, FlowEngine, HttpContentType, runEval } from "@picoflow/core";
+import { z } from "zod";
 import { AppModule } from "../../src/app.module.js";
 import { InvoiceFlow } from "../../src/myflow/invoice-flow/invoice-flow.js";
 
-type InvoiceDocument = Record<string, any>;
+const invoiceDocument = z.looseObject({
+  vendor_name: z.string(),
+  bill_number: z.string(),
+  currency: z.string(),
+  total: z.number(),
+  balance_due: z.number(),
+  invoice_items: z.array(z.unknown()),
+});
 
 const sqlitePath = join(
   process.cwd(),
@@ -26,7 +35,7 @@ const sqlitePath = join(
   ".tmp",
   "invoice-flow-session.sqlite",
 );
-const expectedInvoice = JSON.parse(
+const expectedInvoice = invoiceDocument.parse(JSON.parse(
   readFileSync(
     new URL(
       "../../src/myflow/invoice-flow/prompt/invoice-example.json",
@@ -34,7 +43,9 @@ const expectedInvoice = JSON.parse(
     ),
     "utf8",
   ),
-) as InvoiceDocument;
+));
+const invoiceRequest = "Extract the configured invoice into JSON.";
+const invoiceConfig = { fileName: process.env.INVOICE_FLOW_TEST_FILE ?? "data/ACME.png" };
 const missingLiveConfig = ["GEMINI_API_KEY", "PICOFLOW_KEY"].filter(
   (key) => !process.env[key]?.trim(),
 );
@@ -65,6 +76,43 @@ const testTimeoutMs = Number(
 const shouldRunLiveTest = missingLiveConfig.length === 0;
 const skipReason = `Missing live InvoiceFlow config: ${missingLiveConfig.join(", ")}`;
 
+const extractionState = { step: "ExtractInvoiceStep", path: ["json"] };
+const invoiceExtraction = defineEvalEvaluator({
+  id: "invoice-extraction",
+  version: 1,
+  capture: { state: [extractionState] },
+  inputSchema: z.object({ reply: z.string(), savedInvoice: z.json().optional() }),
+  prepare({ reply, evidence }) {
+    const saved = evidence.turn?.state[0]?.value;
+    return { reply, savedInvoice: saved?.status === "present" ? saved.value : undefined };
+  },
+  evaluate({ reply, savedInvoice }) {
+    let document: unknown;
+    try {
+      document = JSON.parse(reply);
+    } catch {
+      return { status: "fail", reason: "The invoice reply is not valid JSON." };
+    }
+    const parsed = invoiceDocument.safeParse(document);
+    if (!parsed.success) {
+      return { status: "fail", reason: "The reply is missing one or more required invoice fields." };
+    }
+    const invoice = parsed.data;
+    const fields = ["vendor_name", "bill_number", "currency", "total", "balance_due"] as const;
+    const mismatches = fields.filter((field) => invoice[field] !== expectedInvoice[field]);
+    if (mismatches.length) {
+      return { status: "fail", reason: `Invoice fields differ from the fixture: ${mismatches.join(", ")}.` };
+    }
+    if (invoice.invoice_items.length !== expectedInvoice.invoice_items.length) {
+      return { status: "fail", reason: `Expected ${expectedInvoice.invoice_items.length} invoice items, got ${invoice.invoice_items.length}.` };
+    }
+    if (!isDeepStrictEqual(document, savedInvoice)) {
+      return { status: "fail", reason: "The JSON reply differs from the committed extraction state." };
+    }
+    return { status: "pass", reason: "The JSON reply matches the invoice contract and committed extraction state." };
+  },
+});
+
 test("InvoiceFlow usage and fixture remain in the demo project", () => {
   assert.equal(InvoiceFlow.name, "InvoiceFlow");
   assert.equal(expectedInvoice.vendor_name, "ACME Inc");
@@ -77,78 +125,82 @@ test("InvoiceFlow usage and fixture remain in the demo project", () => {
   );
 });
 
-test("the demo application boots and registers InvoiceFlow", async () => {
+test("the demo registers InvoiceFlow and forwards raw JSON and its session header", async (context) => {
   const app = await createApp();
   try {
-    const response = await app.getHttpAdapter().getInstance().inject({
+    const server = app.getHttpAdapter().getInstance();
+    const health = await server.inject({
       method: "GET",
       url: "/healthcheck",
     });
+    assert.equal(health.statusCode, 200, health.payload);
+    const engine = app.get(FlowEngine);
+    assert.ok(engine.getFlowNames().includes("InvoiceFlow"));
+
+    const session = "invoice-http-fixture";
+    context.mock.method(engine, "run", async () => ({
+      success: true, completed: true, session,
+      message: JSON.stringify(expectedInvoice), contentType: HttpContentType.Json,
+    }));
+    const response = await server.inject({
+      method: "POST",
+      url: "/ai/run",
+      headers: { "content-type": "application/json" },
+      payload: { message: invoiceRequest, flowName: "InvoiceFlow", config: invoiceConfig },
+    });
     assert.equal(response.statusCode, 200, response.payload);
-    assert.ok(app.get(FlowEngine).getFlowNames().includes("InvoiceFlow"));
+    assert.equal(response.headers["content-type"]?.split(";")[0], HttpContentType.Json);
+    assert.deepEqual(response.json(), expectedInvoice);
+    assert.equal(response.headers.chat_session_id, session);
   } finally {
     await app.close();
   }
 });
 
 test(
-  "InvoiceFlow extracts ACME invoice JSON through the NestJS application",
+  "InvoiceFlow extracts and saves the ACME invoice through runEval",
   { timeout: testTimeoutMs, skip: shouldRunLiveTest ? false : skipReason },
-  async () => {
-    const app = await createApp();
+  async (context) => {
+    const app = await NestTest.createTestingModule({ imports: [AppModule] }).compile();
     try {
-      const response = await app
-        .getHttpAdapter()
-        .getInstance()
-        .inject({
-          method: "POST",
-          url: "/ai/run",
-          headers: {
-            "content-type": "application/json",
-          },
-          payload: JSON.stringify({
-            message: "Extract the configured invoice into JSON.",
-            flowName: "InvoiceFlow",
-            config: {
-              fileName: process.env.INVOICE_FLOW_TEST_FILE ?? "data/ACME.png",
-            },
-          }),
-        });
+      await app.init();
+      const engine = app.get(FlowEngine);
+      console.log(`[InvoiceFlow live] input: ${invoiceRequest} (${invoiceConfig.fileName})`);
+      const report = await runEval({
+        engine,
+        firstTurnConfig: invoiceConfig,
+        signal: context.signal,
+        includeEvidence: true,
+        evaluators: [invoiceExtraction],
+        scenario: {
+          schemaVersion: 1,
+          id: "invoice-flow",
+          flowName: "InvoiceFlow",
+          turns: [{
+            label: "extract ACME invoice",
+            input: invoiceRequest,
+            completed: true,
+            expectedContentType: HttpContentType.Json,
+            evaluations: [{ id: invoiceExtraction.id, version: invoiceExtraction.version }],
+          }],
+        },
+      });
+      const turn = report.turns[0];
+      assert.equal(report.status, "pass", JSON.stringify(turn?.checks, null, 2));
+      assert.ok(report.sessionId, "Expected the committed InvoiceFlow session ID");
 
-      assert.equal(
-        response.statusCode,
-        200,
-        `POST /ai/run failed: ${response.payload}`,
-      );
-      assert.equal(
-        response.headers["content-type"]?.split(";")[0],
-        "application/json",
-      );
-
-      const invoice = response.json() as InvoiceDocument;
-      expectInvoiceContract(invoice);
-
-      const sessionId = readSessionHeader(response.headers);
-      assert.ok(sessionId, "Expected CHAT_SESSION_ID response header");
-
-      const sessionDoc = await app
-        .get(FlowEngine)
-        .getFlowSession()
-        .fetchAll(sessionId);
+      const sessionDoc = await engine.getFlowSession().fetchAll(report.sessionId);
+      assert.ok(sessionDoc, "Expected the saved InvoiceFlow session");
       assert.equal(sessionDoc.runStatus, "completed");
-
       assert.equal(sessionDoc.flow?.name, "InvoiceFlow");
-      const invoiceFlow = sessionDoc.flow;
-      assert.ok(invoiceFlow, "Expected InvoiceFlow session document");
-      const extractionStep = invoiceFlow.steps?.find(
-        (step) => step.name === "ExtractInvoiceStep",
+      const extractionStep = sessionDoc.flow.steps.find(
+        (step) => step.name === extractionState.step,
       );
-      assert.ok(extractionStep, "Expected ExtractInvoiceStep session state");
-      const extractionJson =
-        extractionStep.state && "json" in extractionStep.state
-          ? extractionStep.state.json
-          : undefined;
-      assert.deepEqual(extractionJson, invoice);
+      assert.ok(extractionStep?.state && "json" in extractionStep.state, "Expected the saved extraction JSON");
+      assert.deepEqual(turn?.evidence?.turn?.state[0]?.value, {
+        status: "present", value: extractionStep.state.json,
+      });
+      console.log(`[InvoiceFlow live] validated and saved ${expectedInvoice.invoice_items.length} invoice items`);
     } finally {
       await app.close();
     }
@@ -166,24 +218,4 @@ async function createApp(): Promise<NestFastifyApplication> {
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
   return app;
-}
-
-function expectInvoiceContract(invoice: InvoiceDocument): void {
-  assert.equal(invoice.vendor_name, expectedInvoice.vendor_name);
-  assert.equal(invoice.bill_number, expectedInvoice.bill_number);
-  assert.equal(invoice.currency, expectedInvoice.currency);
-  assert.equal(invoice.total, expectedInvoice.total);
-  assert.equal(invoice.balance_due, expectedInvoice.balance_due);
-  assert.ok(Array.isArray(invoice.invoice_items));
-  assert.equal(
-    invoice.invoice_items.length,
-    expectedInvoice.invoice_items.length,
-  );
-}
-
-function readSessionHeader(
-  headers: Record<string, number | string | string[] | undefined>,
-): string | undefined {
-  const header = headers.chat_session_id ?? headers.CHAT_SESSION_ID;
-  return Array.isArray(header) ? header[0] : header?.toString();
 }
