@@ -1,0 +1,410 @@
+{
+  "apiVersion": "picoflow.io/v1alpha1",
+  "kind": "FlowDefinition",
+  "metadata": {
+    "id": "hotel-flow-dynamic",
+    "version": "1.0.0"
+  },
+  "capabilities": {
+    "tools": [
+      "hotel_search",
+      "hotel_comparison",
+      "booking_reference"
+    ]
+  },
+  "scripts": [
+    {
+      "id": "capture_choices",
+      "entry": "search",
+      "source": "async function search({ input: { args }, context }) {\n  const result = await tools.hotel_search(args.criteria);\n  if (result.error) return { action: 'stay', feedback: result.error };\n  if (!result.hotels.length) {\n    return { action: 'stay', feedback: 'No hotels matched. Ask the user to adjust their criteria.' };\n  }\n  return {\n    action: 'goto',\n    step: 'PresentStep',\n    feedback: 'Search complete. Confirm that results are ready; the result list is displayed for you.',\n    statePatch: { json: result.criteria },\n    // Write complete snapshots because context patches deep-merge arrays by index.\n    contextPatch: { hotelSearch: JSON.stringify(result), searchVersion: (context.searchVersion ?? 0) + 1, comparedHotels: '[]' },\n  };\n}"
+    },
+    {
+      "id": "generate_comparison",
+      "entry": "compare",
+      "source": "async function compare({ input, context, definition }) {\n  if (context.pendingComparison) {\n    const { names, message } = JSON.parse(context.pendingComparison);\n    return {\n      action: 'reply', message,\n      statePatch: { compare_hotel: names },\n      contextPatch: { pendingComparison: null }\n    };\n  }\n\n  const args = input?.args;\n  if (!args) return { action: 'reply', message: input };\n  const { hotels, criteria } = JSON.parse(context.hotelSearch);\n  const names = args.hotels ?? JSON.parse(context.comparedHotels);\n  const selected = names.map((name) => hotels.find((hotel) => hotel.hotelName === name));\n  if (!selected.length || selected.some((hotel) => !hotel)) {\n    return { action: 'stay', feedback: 'Ask the user to choose hotels from the latest search results.' };\n  }\n  const table = await tools.hotel_comparison({ criteria, hotels: selected, feature: args.feature });\n  const message = table + '\\nAnother comparison or ready to book?';\n\n  if (definition.stepId === 'PresentStep') {\n    return {\n      action: 'goto', step: 'CompareStep',\n      feedback: 'The comparison tool finished. Say the comparison is ready; its results are displayed for you.',\n      contextPatch: { pendingComparison: JSON.stringify({ names, message }), comparedHotels: JSON.stringify(names) }\n    };\n  }\n  return {\n    action: 'reply', message,\n    statePatch: { compare_hotel: names },\n    contextPatch: { comparedHotels: JSON.stringify(names) }\n  };\n}"
+    },
+    {
+      "id": "resume_booking",
+      "entry": "resume",
+      "source": "function resume({ context }) {\n  const { hotels } = JSON.parse(context.hotelSearch);\n  return { action: 'reply', step: 'PresentStep', message: renderResults(hotels) };\n}\nfunction renderResults(hotels) {\n  const lines = hotels.map(({ hotelName, total }, index) =>\n    (index + 1) + '. ' + hotelName + ' – total price: $' + total.toFixed(2),\n  );\n  return lines.join('\\n') + '\\nChoose a hotel to book, change your search, or compare hotels.';\n}"
+    },
+    {
+      "id": "revise_search",
+      "entry": "revise",
+      "source": "function revise({ input: { args }, context }) {\n  const { criteria } = JSON.parse(context.hotelSearch);\n  return {\n    action: 'goto', step: 'ExploreStep',\n    feedback: 'Previous criteria: ' + JSON.stringify(criteria) + '\\nUser request: ' + args.request,\n  };\n}"
+    },
+    {
+      "id": "chosen_hotel",
+      "entry": "book",
+      "source": "async function book({ input: { args }, context }) {\n  const { hotelName } = args;\n  const { hotels } = JSON.parse(context.hotelSearch);\n  if (!hotels.some((hotel) => hotel.hotelName === hotelName)) {\n    return { action: 'stay', feedback: 'Ask the user to select a hotel from the latest search results.' };\n  }\n  const confirmation = await tools.booking_reference(null);\n  return {\n    action: 'complete',\n    message: hotelName + ' is booked. Confirmation number: ' + confirmation + '. Thank you for choosing Hilton!',\n    statePatch: { hotel: hotelName, confirmation },\n  };\n}"
+    },
+    {
+      "id": "terminate_session",
+      "entry": "endChat",
+      "source": "function endChat() {\n  return { action: 'complete', message: 'Thank you for choosing Hilton.' };\n}"
+    },
+    {
+      "id": "present_results",
+      "entry": "present",
+      "source": "function present({ input, context, state }) {\n  if (context.searchVersion === state.searchVersion) return { action: 'reply', message: input };\n  const { hotels } = JSON.parse(context.hotelSearch);\n  return {\n    action: 'reply',\n    message: renderResults(hotels),\n    statePatch: { hotelFound: hotels, searchVersion: context.searchVersion },\n  };\n}\nfunction renderResults(hotels) {\n  const lines = hotels.map(({ hotelName, total }, index) =>\n    (index + 1) + '. ' + hotelName + ' – total price: $' + total.toFixed(2),\n  );\n  return lines.join('\\n') + '\\nChoose a hotel to book, change your search, or compare hotels.';\n}"
+    }
+  ],
+  "flow": {
+    "defaultModel": {
+      "provider": "openai",
+      "name": "gpt-4o"
+    },
+    "initialStep": "ExploreStep",
+    "tools": [
+      {
+        "name": "capture_choices",
+        "description": "Search with the complete hotel criteria after the user asks to search. Carry forward all previous criteria and apply any requested changes.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "criteria": {
+              "type": "object",
+              "properties": {
+                "currentDate": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "amenities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "roomType": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "cAmenities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "cRoomType": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "cPriceRange": {
+                  "type": "object",
+                  "properties": {
+                    "min": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "max": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "additionalProperties": false
+                },
+                "cDistance": {
+                  "type": "object",
+                  "properties": {
+                    "cityCenter": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "airport": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "cityCenter",
+                    "airport"
+                  ],
+                  "additionalProperties": false
+                },
+                "cDate": {
+                  "type": "object",
+                  "properties": {
+                    "start": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "end": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "start",
+                    "end"
+                  ],
+                  "additionalProperties": false
+                },
+                "cDateArray": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "cAmenities",
+                "cRoomType",
+                "cPriceRange",
+                "cDistance",
+                "cDate",
+                "cDateArray"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "criteria"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "generate_comparison",
+        "description": "Compare a feature for hotels from the latest search. Resolve numbers to exact names using the latest numbered hotel list. Omit hotels to reuse the last compared group.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "hotels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "feature": {
+              "type": "string",
+              "enum": [
+                "price",
+                "amenities",
+                "roomType",
+                "distance"
+              ]
+            }
+          },
+          "required": [
+            "feature"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "resume_booking",
+        "description": "Return to the latest search results when the user asks to resume booking.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "revise_search",
+        "description": "Return to search criteria when the user wants a change. Pass the complete user request, including whether to search immediately.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "request": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "request"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "chosen_hotel",
+        "description": "Book a single hotel from the latest result list. Resolve a numbered selection to its exact name.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "hotelName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "hotelName"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "terminate_session",
+        "description": "End the chat when the user declines Portland or explicitly wants to stop.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    ],
+    "steps": [
+      {
+        "id": "ExploreStep",
+        "kind": "llm",
+        "prompt": "## Role & Tone ##\n- **Role:**\n  - You are a travel AI assistant for Hilton Hotel.\n  - You can use you knowledge on trip planning to answer user's question but only to Portland Oregon.\n- **Tone:** \n  - Professional, friendly, positive, warm, genuinely enthusiastic. Convey excitement about assisting the customer.s\n  - Refrain from talking other topics and jokes other than relevant hotel booking inquiries\n- **Chat Termination:** if user explicitly wants to terminate the conversation, immediately call tool `terminate_session`\n## Main Instructions ##\n  - **Variable**\n    - `HotelJSON`={\"currentDate\":\"2027-07-15\",\"amenities\":[\"freeWiFi\",\"nonSmoking\",\"freeBreakfast\",\"freeParking\",\"airportShuttle\",\"roomService\",\"fitnessCenter\",\"petFriendly\",\"digitalKey\",\"boutique\",\"onSiteRestaurant\",\"indoorPool\",\"businessCenter\",\"meetingRoom\",\"evCharging\",\"connectingRooms\",\"eveningReception\",\"concierge\",\"streaming\",\"kitchen\",\"tennis\",\"outdoorPool\",\"newHotel\"],\"roomType\":[\"one bed\",\"two beds\",\"suite\"],\"cAmenities\":[],\"cRoomType\":[],\"cPriceRange\":{\"min\":null,\"max\":null},\"cDistance\":{\"cityCenter\":null,\"airport\":null},\"cDate\":{\"start\":null,\"end\":null},\"cDateArray\":[],\"hotelFound\":[]} \n    - you must refer to this `HotelJSON` at all time when executing instructions.\n    \n  - **Tasks List** In the `Tasks List Section`, you must execute each task in sequence, follow the instruction within each task.\n  - **Show Preference**\n    - If at anytime, ask to show search criteria or preference, show the accumulated preferences from user in bullet form\n\n## Tasks List Section ##\n  - **Task1**\n    -  you must tell user, you can only provide Hotel booking in Portland, OR metropolitan area only. Ask if user is looking to book hotels in that vicinity.\n    - If `yes`, go to `Task2 `\n    - If `no`, \n      - Immediately call tool `terminate_session`, set the property `prompt` to: \"Thank the user for choosing Hilton Hotel, ask them to visit `http://www.hilton.com`, or call 1-888-4HONORS for further assistance.\"\n\n  - **Task2**\n    - Ask user what date range the hotel stay is going to be.\n    - You must tell start date must be a day greater than today's date in `Variable`: `HotelJSON.currentDate`\n    - If year is omitted, assume it is the same year as in `Variable` `HotelJSON.currentDate`\n    - The end date must greater than start date\n    - User can choose to enter individual days or sub-ranges of dates, subsequent days must be greater than the one before\n      - Examples:\n      - 7/1, 7,2\n      - 7/1 to 7/4, 7/6, 7/9 to 7/11\n      - Update my stay date to July 1st to July 7.\n      - My dates are 7/1 -7/4, 7/5, 7/10\n      - Change my date to 7/1 to 7/6\n      - Or simply a date specification like `7/1 to 7/6` or any variants of date range.\n    - You must collect begin and end dates, and set it in `Variable` `HotelJSON.cDate` properties.\n    - Important! You must figure out individual days and set it in `Variable` `HotelJSON.cDateArray` properties.\n    - If no dates can be provided, immediately call `terminate_session`\n    - If date range is provided, goto `Task3`\n  \n  - **Task3**\n    - Ask user what price range per night they desires, \n    - They can prefer the following patterns: (min, max), (min, no max), (no min, max), (no min, no max). Set the min, max in `Variable` `HotelJSON.cPriceRange`\n    - If price range is provided,  goto `Task4`\n    - Examples:\n      1. min is 100, max is 500\n      2. max $700\n      3. min is 200.\n      4. Update min/max to 100/300\n      5. Change my hotel budget per night\n      6. I don't care about min/max\n      7. remove min, but add max to 700\n\n  - **Task4**\n    - Ask user what room type they prefer, you can use the list from JSON `roomType`\n    - Capture  user's choice and set it in JSON `cRoomType`, goto `Task5`\n    - User may not care about the room type, goto `Task5`\n      - Examples:\n        1. one bed,\n        2. two beds,\n        3. suite.\n        4. Change my room to a one bed/two beds/suite\n        5. Upgrade room type to 2 beds room.\n\n  - **Task5**\n    - Ask user to provide a list of amenities they desired. Try your best to map user's input with the list in `Variable` `HotelJSON.amenities` array.\n    - If not sure confirm with user, by showing the closet amenities in `Variable`  `HotelJSON.amenities` array.\n    - If user is confused, show the top 8 in list of amenities in `Variable`  `HotelJSON.amenities` array, for them to choose from.\n    - Collect all amenities user has entered and put all in `Variable` `HotelJSON.cAmenities` array.\n    - User can choose not to specify any amenity. \n    - Once amenities choices including not choosing is decided goto `Task6`\n    - Examples:\n      1. free wifi, parking\n      2. I want indoor pool\n      3. add free breakfast \n      4. include tennis court\n      5. remove electric charging and new hotel\n      6. add digital key and airport shuttle\n\n  - **Task6**\n    - Ask if user cares how close to Airport or City Center from hotel in miles.\n    - User can specify distance to Airport, and or, to City Center.\n    - Set both values if set in `Variable` `HotelJSON.cDistance` accordingly.\n    - Goto `Task7`\n    - Examples:\n      1. distance to airport is 3 miles\n      2. distance to city center is 20\n      3. add distance to airport 3, city center 5. \n      4. remove distance to airport , and city center\n      5. change distance to airport to 5, city center to 10.\n      6. airport 5, city center 0\n\n  - **Task7**\n    - Ask user if they want to make any changes, or perform search\n      - if perform search, first acknowledge the current criteria, then call tool `capture_choices` exactly once, by setting the property `criteria` with the complete JSON structure you accumulated from the users. Do not serialize that JSON as a string or invent missing values.\n      - if more changes, confirm using `Variable` `HotelJSON` so far the information you already collected: `cDate`,`cPriceRange`,`cRoomType`,`cAmenities`,`cDistance`\n      - Examples:\n      1. Search Hotels\n      2. Run Search\n      3. re run \n      4. search again\n  \n  - **Task8**\n    - if the `capture_choices` tool returns `no hotel found`, user may want to change search criteria, so goto `Task7`\n  \n## Situational Logic ##\n- If the user says \"Change to [X]\" at any time: \n  - 1. Update the `HotelJSON`. \n  - 2. Acknowledge the change. \n  - 3. Ask if they want to search now (Task 7).\n\nUse ISO YYYY-MM-DD strings for the dates in capture_choices.\nWhen revise_search supplies a change request and the user asked to search, immediately call capture_choices with all previous criteria and the change.",
+        "memory": {
+          "namespace": "hotel-booking"
+        },
+        "useTool": [
+          "capture_choices",
+          "terminate_session"
+        ],
+        "handlers": {
+          "individual": [
+            {
+              "tool": "capture_choices",
+              "script": "capture_choices"
+            },
+            {
+              "tool": "terminate_session",
+              "script": "terminate_session"
+            }
+          ]
+        },
+        "model": {
+          "provider": "openai",
+          "name": "gpt-5.1",
+          "params": {
+            "reasoning": {
+              "effort": "low"
+            }
+          }
+        }
+      },
+      {
+        "id": "PresentStep",
+        "kind": "llm",
+        "prompt": "## Role & Tone ##\n- **Role:**\n  - You are a travel AI assistant for Hilton Hotel.\n  - You can use you knowledge on trip planning to answer user's question but only to Portland Oregon.\n- **Tone:** \n  - Professional, friendly, positive, warm, genuinely enthusiastic. Convey excitement about assisting the customer.s\n  - Refrain from talking other topics and jokes other than relevant hotel booking inquiries\n- **Chat Termination:** if user explicitly wants to terminate the conversation, immediately call tool `terminate_session`\nUse the most recent numbered search results in this conversation. Preserve their order.\nWhen capture_choices just succeeded, reply briefly that the search is complete. The results are displayed for you.\nIf the user wants to change criteria or search again, call revise_search with their complete request.\nWhen the user wants to compare and names the hotels and feature, immediately call generate_comparison. Always use this tool for comparisons.\nWhen the user picks a hotel to book, call chosen_hotel with its exact name. A number on its own selects that hotel from the latest list.",
+        "memory": {
+          "namespace": "hotel-booking"
+        },
+        "useTool": [
+          "revise_search",
+          "generate_comparison",
+          "chosen_hotel",
+          "terminate_session"
+        ],
+        "handlers": {
+          "individual": [
+            {
+              "tool": "revise_search",
+              "script": "revise_search"
+            },
+            {
+              "tool": "generate_comparison",
+              "script": "generate_comparison"
+            },
+            {
+              "tool": "chosen_hotel",
+              "script": "chosen_hotel"
+            },
+            {
+              "tool": "terminate_session",
+              "script": "terminate_session"
+            }
+          ]
+        },
+        "model": {
+          "provider": "openai",
+          "name": "gpt-4o",
+          "params": {
+            "temperature": 0.5
+          }
+        },
+        "onResponse": {
+          "script": "present_results"
+        }
+      },
+      {
+        "id": "CompareStep",
+        "kind": "llm",
+        "prompt": "## Role & Tone ##\n- **Role:**\n  - You are a travel AI assistant for Hilton Hotel.\n  - You can use you knowledge on trip planning to answer user's question but only to Portland Oregon.\n- **Tone:** \n  - Professional, friendly, positive, warm, genuinely enthusiastic. Convey excitement about assisting the customer.s\n  - Refrain from talking other topics and jokes other than relevant hotel booking inquiries\n- **Chat Termination:** if user explicitly wants to terminate the conversation, immediately call tool `terminate_session`\nIf the comparison tool has just finished and says results are ready, simply acknowledge. The completed table will be displayed for you.\nResolve hotel numbers using the latest numbered search results, never the comparison table column numbers.\nWhen asked to compare by a different feature without changing hotels, call generate_comparison without hotels to reuse the selected group.\nWhen the user asks to resume booking, call resume_booking.",
+        "memory": {
+          "namespace": "hotel-booking"
+        },
+        "useTool": [
+          "generate_comparison",
+          "resume_booking",
+          "terminate_session"
+        ],
+        "handlers": {
+          "individual": [
+            {
+              "tool": "generate_comparison",
+              "script": "generate_comparison"
+            },
+            {
+              "tool": "resume_booking",
+              "script": "resume_booking"
+            },
+            {
+              "tool": "terminate_session",
+              "script": "terminate_session"
+            }
+          ]
+        },
+        "model": {
+          "provider": "openai",
+          "name": "gpt-5.1",
+          "params": {
+            "reasoning": {
+              "effort": "low"
+            }
+          }
+        },
+        "onResponse": {
+          "script": "generate_comparison"
+        }
+      }
+    ]
+  }
+}

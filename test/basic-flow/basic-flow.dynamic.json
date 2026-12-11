@@ -1,0 +1,384 @@
+{
+  "apiVersion": "picoflow.io/v1alpha1",
+  "kind": "FlowDefinition",
+  "metadata": {
+    "id": "basic-flow-dynamic",
+    "version": "1.0.0",
+    "displayName": "Dynamic BasicFlow"
+  },
+  "scripts": [
+    {
+      "id": "weather-individual",
+      "entry": "main",
+      "source": "function main(input) { const raw = input.input.args.cityName; if (typeof raw !== 'string') return { action: 'stay', feedback: 'Only LA and NYC cities are allowed.' }; const normalized = raw.trim().toLowerCase(); const city = normalized === 'la' || normalized === 'los angeles' ? 'LA' : normalized === 'nyc' || normalized === 'new york city' ? 'NYC' : raw; if (city !== 'LA' && city !== 'NYC') return { action: 'stay', feedback: raw + ' is unsupported. Only LA and NYC are supported. Ask the user to enter LA or NYC.' }; const key = city === 'LA' ? 'city_LA' : 'city_NYC'; const other = city === 'LA' ? input.state.city_NYC : input.state.city_LA; const patch = { [key]: city === 'LA' ? 72 : 83 }; return other === undefined ? { action: 'stay', feedback: city + ' was accepted. Ask the user for ' + (city === 'LA' ? 'NYC.' : 'LA.'), statePatch: patch } : { action: 'goto', step: 'FooLogicStep', feedback: 'Weather retrieved: LA is 72\u00b0F and NYC is 83\u00b0F.', statePatch: patch }; }"
+    },
+    {
+      "id": "weather-batch",
+      "entry": "main",
+      "source": "function main(input) { const calls = input.input; const cities = calls.map(function(call) { const raw = call.args.cityName; if (typeof raw !== 'string') return ''; const normalized = raw.trim().toLowerCase(); return normalized === 'la' || normalized === 'los angeles' ? 'LA' : normalized === 'nyc' || normalized === 'new york city' ? 'NYC' : raw; }); const distinct = Array.from(new Set(cities)).sort(); if (cities.length !== 2 || distinct.length !== 2 || distinct[0] !== 'LA' || distinct[1] !== 'NYC') return { action: 'stay', feedback: 'Provide LA and NYC exactly once so their weather can be compared.' }; return { action: 'goto', step: 'FooLogicStep', feedback: 'Weather retrieved: LA is 72\u00b0F and NYC is 83\u00b0F.', statePatch: { city_LA: 72, city_NYC: 83 }, contextPatch: { weatherBatch: 'complete' } }; }"
+    },
+    {
+      "id": "foo-logic",
+      "entry": "main",
+      "source": "function main() { return { action: 'goto', step: 'GooLogicStep', statePatch: { fooData: 'fooValue' } }; }"
+    },
+    {
+      "id": "goo-logic",
+      "entry": "main",
+      "source": "function main() { return { action: 'goto', step: 'FavoritesStep', statePatch: { gooData: 'gooValue' } }; }"
+    },
+    {
+      "id": "favorites-response",
+      "entry": "main",
+      "source": "function main(input) { let value = input.input; if (typeof value === 'string') { const cleaned = value.trim().replace(/^```json\\s*/i, '').replace(/^```\\s*/, '').replace(/\\s*```$/, ''); try { value = JSON.parse(cleaned); } catch (_) { const start = cleaned.indexOf('{'); const end = cleaned.lastIndexOf('}'); if (start >= 0 && end > start) { try { value = JSON.parse(cleaned.slice(start, end + 1)); } catch (_) {} } } } if (value && typeof value === 'object' && !Array.isArray(value)) return { action: 'goto', step: 'NameStep', statePatch: { favorites: value } }; return { action: 'reply', message: typeof input.input === 'string' ? input.input : JSON.stringify(input.input) }; }"
+    },
+    {
+      "id": "name-tool",
+      "entry": "main",
+      "source": "function main(input) { const name = input.input.args.name; if (typeof name !== 'string' || name.trim().length < 3) return { action: 'stay', feedback: 'Ask for a complete first and last name.' }; const normalized = name.trim(); if (normalized.toLowerCase() === 'john doe') return { action: 'stay', feedback: 'Cannot accept John Doe, please choose a different name.' }; const runData = input.context.config?.myRunData; const statePatch = { name: normalized }; if (typeof runData?.source === 'string') statePatch.source = runData.source; return { action: 'goto', step: 'ConcurStep1', statePatch }; }"
+    },
+    {
+      "id": "dob-tool",
+      "entry": "main",
+      "source": "function main(input) { const args = input.input.args; const year = args.year; const month = args.month; const day = args.day; const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0); const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]; const valid = Number.isInteger(year) && Number.isInteger(month) && Number.isInteger(day) && year >= 1900 && year <= 2100 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]; if (!valid) return { action: 'stay', feedback: 'That date is not valid. Ask for a valid date of birth in M/D/YYYY format.' }; return { action: 'goto', step: 'AddressStep', statePatch: { year: year, month: month, day: day } }; }"
+    },
+    {
+      "id": "address-tool",
+      "entry": "main",
+      "source": "async function main({ input }) {\n  const address = await tools.validate_address(input.args.address);\n  if (!address) return { action: 'stay', feedback: 'Invalid address. Ask for street, city, two-letter state, and ZIP code.' };\n  return {\n    action: 'reply', step: 'TerminateSessionStep',\n    message: 'Your address was accepted. Profile collection is complete.',\n    statePatch: { address }\n  };\n}"
+    },
+    {
+      "id": "complete-follow-up",
+      "source": "async function main() {\n  const results = await tools.profile_follow_ups(null);\n  return {\n    action: 'goto', step: 'ConcurStep3',\n    statePatch: { concurStep1_tool: results.completion },\n    contextPatch: { profileFollowUps: results }\n  };\n}"
+    },
+    {
+      "id": "confirm-follow-up",
+      "source": "function main({ context }) {\n  return {\n    action: 'goto', step: 'InContextStep',\n    statePatch: { concurStep3: context.profileFollowUps.confirmation }\n  };\n}"
+    },
+    {
+      "id": "join-follow-up",
+      "source": "function main({ context }) {\n  return {\n    action: 'goto', step: 'DOBStep',\n    statePatch: {\n      concurStep1: context.profileFollowUps.completion,\n      concurStep2: context.profileFollowUps.secondReply\n    }\n  };\n}"
+    }
+  ],
+  "flow": {
+    "initialStep": "WeatherStep",
+    "defaultModel": {
+      "provider": "openai",
+      "name": "gpt-4o-mini",
+      "params": {
+        "temperature": 0.2
+      }
+    },
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Look up one supported city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "cityName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cityName"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "user_name",
+        "description": "Capture the user's complete first and last name.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "dob",
+        "description": "Capture a valid date of birth.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "year": {
+              "type": "integer"
+            },
+            "month": {
+              "type": "integer"
+            },
+            "day": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "year",
+            "month",
+            "day"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "address",
+        "description": "Capture a complete mailing address.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "address": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "steps": [
+      {
+        "id": "WeatherStep",
+        "kind": "llm",
+        "prompt": "This demo supports LA and NYC only. On greeting, say that and ask which supported cities the user wants to compare. If they supply unsupported cities, say the cities are unsupported, remind them that only LA and NYC are supported, and ask for supported cities. When given both LA and NYC, immediately call get_weather once for each city in the same response. If given one supported city, call get_weather for it and ask for the other city.",
+        "stateSchema": {
+          "type": "object",
+          "properties": {
+            "city_LA": {
+              "type": "number"
+            },
+            "city_NYC": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "useTool": [
+          "get_weather"
+        ],
+        "handlers": {
+          "individual": [
+            {
+              "tool": "get_weather",
+              "script": "weather-individual"
+            }
+          ],
+          "grouped": [
+            {
+              "match": {
+                "exactDistinctToolSet": [
+                  "get_weather"
+                ]
+              },
+              "script": "weather-batch",
+              "authoritative": true
+            }
+          ]
+        },
+        "model": {
+          "provider": "openai",
+          "name": "gpt-5",
+          "params": {
+            "reasoning": {
+              "effort": "low"
+            }
+          }
+        }
+      },
+      {
+        "id": "FooLogicStep",
+        "kind": "logic",
+        "script": "foo-logic",
+        "stateSchema": {
+          "type": "object",
+          "properties": {
+            "fooData": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "id": "GooLogicStep",
+        "kind": "logic",
+        "script": "goo-logic",
+        "stateSchema": {
+          "type": "object",
+          "properties": {
+            "gooData": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "id": "FavoritesStep",
+        "kind": "llm",
+        "prompt": "Start by asking the user for their favorite color, movie, and season. Explain that color must be red, blue, or white, and season must be spring, summer, autumn, or winter. Accept all three answers in one reply, including a comma-separated list. Once collected, return only a JSON object with keys favoriteColor, favoriteMovie, and favoriteSeason. Normalize color and season to lowercase. If a choice is missing or invalid, ask for it and preserve the valid choices.",
+        "stateSchema": {
+          "type": "object",
+          "properties": {
+            "favorites": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "onResponse": {
+          "script": "favorites-response"
+        }
+      },
+      {
+        "id": "NameStep",
+        "kind": "llm",
+        "prompt": "Ask the customer for their full name. When they provide it, call user_name with the complete name. When user_name rejects a name, explain the reason and ask for a different full name.",
+        "stateSchema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "useTool": [
+          "user_name"
+        ],
+        "handlers": {
+          "individual": [
+            {
+              "tool": "user_name",
+              "script": "name-tool"
+            }
+          ]
+        }
+      },
+      {
+        "id": "DOBStep",
+        "kind": "llm",
+        "prompt": "Ask the customer for their date of birth. When they provide a valid date, call dob with numeric year, month, and day. Interpret numeric slash dates as month/day/year. A valid date must trigger dob immediately without a confirmation question.",
+        "stateSchema": {
+          "type": "object",
+          "properties": {
+            "year": {
+              "type": "integer"
+            },
+            "month": {
+              "type": "integer"
+            },
+            "day": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "useTool": [
+          "dob"
+        ],
+        "handlers": {
+          "individual": [
+            {
+              "tool": "dob",
+              "script": "dob-tool"
+            }
+          ]
+        },
+        "model": {
+          "provider": "openai",
+          "name": "gpt-5.1",
+          "params": {
+            "reasoning": {
+              "effort": "low"
+            }
+          }
+        }
+      },
+      {
+        "id": "AddressStep",
+        "kind": "llm",
+        "prompt": "Ask the customer for one complete mailing address with street, city, two-letter state, and ZIP code. When provided, call address with the full text. A missing comma between street and city is allowed. Call address immediately when all four parts are supplied.",
+        "stateSchema": {
+          "type": "object",
+          "properties": {
+            "address": {
+              "type": "object",
+              "properties": {
+                "street": {
+                  "type": "string"
+                },
+                "city": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "zip": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "street",
+                "city",
+                "state",
+                "zip"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "useTool": [
+          "address"
+        ],
+        "handlers": {
+          "individual": [
+            {
+              "tool": "address",
+              "script": "address-tool"
+            }
+          ]
+        }
+      },
+      {
+        "id": "TerminateSessionStep",
+        "kind": "terminate"
+      },
+      {
+        "id": "ConcurStep1",
+        "kind": "logic",
+        "script": "complete-follow-up"
+      },
+      {
+        "id": "ConcurStep3",
+        "kind": "logic",
+        "script": "confirm-follow-up"
+      },
+      {
+        "id": "InContextStep",
+        "kind": "logic",
+        "script": "join-follow-up"
+      }
+    ]
+  },
+  "capabilities": {
+    "files": [],
+    "network": [],
+    "tools": [
+      "validate_address",
+      "profile_follow_ups"
+    ]
+  }
+}
